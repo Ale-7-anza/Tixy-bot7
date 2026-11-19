@@ -2,8 +2,8 @@
 // URL para Meta: https://<dominio-del-proyecto>/api/meta/webhook
 import { waitUntil } from "@vercel/functions";
 import { isValidSignature, extractEvents, sendReply, sendInstagramPrivateReply } from "../../../../lib/meta.js";
-import { claimEvent } from "../../../../lib/db.js";
-import { handleIncoming, FALLBACK_REPLY } from "../../../../lib/agent.js";
+import { claimEvent, getBotDb, rememberSent, wasSentByBot } from "../../../../lib/db.js";
+import { handleIncoming, pauseConversation, takeoverActive, isBotEcho, FALLBACK_REPLY } from "../../../../lib/agent.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,17 +42,41 @@ export async function POST(req) {
   return new Response("EVENT_RECEIVED", { status: 200 });
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Si alguien del equipo responde a mano desde Instagram, el bot se calla en esa conversación.
+async function handleEcho(ev) {
+  const db = await getBotDb();
+  const key = { channel: ev.channel, userId: ev.userId };
+  const isBot = async () =>
+    (await wasSentByBot(ev.mid)) ||
+    isBotEcho(ev.text, await db.collection("conversations").findOne(key), [UNSUPPORTED_REPLY, FALLBACK_REPLY]);
+  if (await isBot()) return;
+  await sleep(3000); // el eco puede llegar antes de que guardemos lo que mandó el bot
+  if (await isBot()) return;
+  await pauseConversation(db, key, "Respuesta manual del equipo");
+}
+
 async function processEvents(body) {
   for (const ev of extractEvents(body)) {
     try {
       if (!(await claimEvent(ev.mid))) continue; // reintento de Meta
 
+      if (ev.kind === "echo") {
+        await handleEcho(ev);
+        continue;
+      }
       if (ev.kind === "comment") {
-        await sendInstagramPrivateReply(ev.commentId, process.env.IG_COMMENT_REPLY || DEFAULT_COMMENT_REPLY);
+        // Apagado por defecto: los comentarios públicos pasan por aprobación.
+        if (process.env.IG_COMMENT_AUTOREPLY === "true" && process.env.IG_ACCESS_TOKEN) {
+          await sendInstagramPrivateReply(ev.commentId, process.env.IG_COMMENT_REPLY || DEFAULT_COMMENT_REPLY);
+        }
         continue;
       }
       if (ev.unsupported) {
-        await sendReply(ev, UNSUPPORTED_REPLY);
+        const convo = await (await getBotDb()).collection("conversations").findOne({ channel: ev.channel, userId: ev.userId });
+        if (takeoverActive(convo)) continue;
+        await rememberSent(await sendReply(ev, UNSUPPORTED_REPLY));
         continue;
       }
 
@@ -63,7 +87,7 @@ async function processEvents(body) {
         console.error(`[Tixy] error generando respuesta (${ev.channel}):`, err.message);
         reply = FALLBACK_REPLY;
       }
-      if (reply) await sendReply(ev, reply);
+      if (reply) await rememberSent(await sendReply(ev, reply));
     } catch (err) {
       console.error(`[Tixy] error procesando ${ev.channel}:${ev.mid}:`, err.message);
     }
