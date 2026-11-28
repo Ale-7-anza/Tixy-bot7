@@ -61,5 +61,18 @@ export async function POST(req) {
     );
     return json({ ok: r.matchedCount === 1 });
   }
+  // Promo por evento para los recordatorios: {action:"promo", evento_id, cupon} / {action:"sin_promo", evento_id}
+  if (body.action === "promo" && body.evento_id && body.cupon) {
+    await db.collection("promos").updateOne(
+      { _id: String(body.evento_id) },
+      { $set: { cupon: String(body.cupon).slice(0, 40), activo: true, updatedAt: new Date() } },
+      { upsert: true }
+    );
+    return json({ ok: true });
+  }
+  if (body.action === "sin_promo" && body.evento_id) {
+    await db.collection("promos").updateOne({ _id: String(body.evento_id) }, { $set: { activo: false, updatedAt: new Date() } });
+    return json({ ok: true });
+  }
   return json({ error: "Acción no válida" }, 400);
 }

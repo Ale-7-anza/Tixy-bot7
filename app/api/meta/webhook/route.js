@@ -3,6 +3,7 @@
 import { waitUntil } from "@vercel/functions";
 import { isValidSignature, extractEvents, sendReply, sendInstagramPrivateReply } from "../../../../lib/meta.js";
 import { claimEvent, getBotDb, rememberSent, wasSentByBot } from "../../../../lib/db.js";
+import { isOptOut, saveOptOut } from "../../../../lib/followup.js";
 import { handleIncoming, pauseConversation, takeoverActive, isBotEcho, FALLBACK_REPLY } from "../../../../lib/agent.js";
 
 export const runtime = "nodejs";
@@ -77,6 +78,12 @@ async function processEvents(body) {
         const convo = await (await getBotDb()).collection("conversations").findOne({ channel: ev.channel, userId: ev.userId });
         if (takeoverActive(convo)) continue;
         await rememberSent(await sendReply(ev, UNSUPPORTED_REPLY));
+        continue;
+      }
+
+      if (ev.channel === "whatsapp" && isOptOut(ev.text)) {
+        await saveOptOut(ev.userId);
+        await sendReply(ev, "Listo, no te vamos a mandar más recordatorios por acá 👍 Si necesitás algo, escribinos cuando quieras.");
         continue;
       }
 
