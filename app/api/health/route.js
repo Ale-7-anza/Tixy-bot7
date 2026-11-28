@@ -45,7 +45,11 @@ export async function GET(req) {
       const convs = await listRecentConversations(5, 1);
       const people = convs.flatMap((c) => c.participants?.data || []);
       const own = people.find((p) => String(p.id) === ownId);
-      return { cuenta: own?.username || "(no aparece @tixpays en los chats)", es_tixpays: Boolean(own), chats_leidos: convs.length };
+      // La cuenta conectada es la que aparece en todos los chats.
+      const counts = {};
+      for (const p of people) counts[p.username || p.id] = (counts[p.username || p.id] || 0) + 1;
+      const conectada = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || "(sin chats)";
+      return { cuenta_conectada: own?.username || conectada, es_tixpays: Boolean(own), chats_leidos: convs.length };
     }),
     check(async () => {
       const res = await fetch("https://api.anthropic.com/v1/models?limit=1", {
