@@ -49,7 +49,11 @@ export async function GET(req) {
       const counts = {};
       for (const p of people) counts[p.username || p.id] = (counts[p.username || p.id] || 0) + 1;
       const conectada = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || "(sin chats)";
-      return { cuenta_conectada: own?.username || conectada, es_tixpays: Boolean(own), chats_leidos: convs.length };
+      const first = convs[0] || {};
+      return {
+        cuenta_conectada: own?.username || conectada, es_tixpays: Boolean(own), chats_leidos: convs.length,
+        formato: { campos: Object.keys(first), participants: JSON.stringify(first.participants ?? null).slice(0, 300) },
+      };
     }),
     check(async () => {
       const res = await fetch("https://api.anthropic.com/v1/models?limit=1", {
