@@ -1,7 +1,8 @@
 // Chequeo de conexiones sin responder a nadie: GET /api/health?token=<POLL_TOKEN>
 // Con &avisar=1 además manda un mensaje de prueba por Telegram.
 import crypto from "crypto";
-import { getTixpaysDb, getBotDb } from "../../../lib/db.js";
+import { getBotDb } from "../../../lib/db.js";
+import { apiGet } from "../../../lib/publicapi.js";
 import { listRecentConversations } from "../../../lib/composio.js";
 import { sendTelegram } from "../../../lib/notify.js";
 
@@ -33,8 +34,8 @@ export async function GET(req) {
 
   const [tixpays, bot, instagram, claude, telegram] = await Promise.all([
     check(async () => {
-      const db = await getTixpaysDb();
-      return { base: db.databaseName, eventos_publicados: await db.collection("events").countDocuments({ status: "published" }) };
+      const list = (await apiGet("/api/events/public")) || [];
+      return { fuente: "API pública", eventos_publicados: list.length, proximo: list[0]?.name || null };
     }),
     check(async () => {
       const db = await getBotDb();
