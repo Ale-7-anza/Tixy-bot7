@@ -3,7 +3,7 @@
 import crypto from "crypto";
 import { getBotDb } from "../../../lib/db.js";
 import { apiGet } from "../../../lib/publicapi.js";
-import { listRecentConversations } from "../../../lib/composio.js";
+import { listConversationIndex, getConversation } from "../../../lib/composio.js";
 import { sendTelegram } from "../../../lib/notify.js";
 
 export const runtime = "nodejs";
@@ -43,18 +43,15 @@ export async function GET(req) {
       return { base: db.databaseName, escritura: "ok" };
     }),
     check(async () => {
-      const convs = await listRecentConversations(5, 1);
-      const people = convs.flatMap((c) => c.participants?.data || []);
+      const idx = await listConversationIndex(3);
+      const convs = [];
+      for (const c of idx) convs.push(await getConversation(c.id, 2));
+      const people = convs.flatMap((c) => c.participants.data);
       const own = people.find((p) => String(p.id) === ownId);
-      // La cuenta conectada es la que aparece en todos los chats.
       const counts = {};
       for (const p of people) counts[p.username || p.id] = (counts[p.username || p.id] || 0) + 1;
       const conectada = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || "(sin chats)";
-      const first = convs[0] || {};
-      return {
-        cuenta_conectada: own?.username || conectada, es_tixpays: Boolean(own), chats_leidos: convs.length,
-        formato: { campos: Object.keys(first), participants: JSON.stringify(first.participants ?? null).slice(0, 300) },
-      };
+      return { cuenta_conectada: own?.username || conectada, es_tixpays: Boolean(own), chats_leidos: convs.length };
     }),
     check(async () => {
       const res = await fetch("https://api.anthropic.com/v1/models?limit=1", {
