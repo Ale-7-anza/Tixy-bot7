@@ -1,6 +1,7 @@
 // Lo llama un cron cada minuto: GET /api/poll?token=<POLL_TOKEN>
 import crypto from "crypto";
 import { runPoll } from "../../../lib/poll.js";
+import { runCanal } from "../../../lib/canal.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,7 +24,9 @@ export async function GET(req) {
   if (!authorized(req)) return json({ error: "No autorizado" }, 401);
   if (process.env.BOT_ENABLED !== "true") return json({ ok: true, apagado: true });
   try {
-    return json({ ok: true, ...(await runPoll()) });
+    const dms = await runPoll();
+    const canal = await runCanal().catch((err) => ({ canal_error: err.message }));
+    return json({ ok: true, ...dms, ...canal });
   } catch (err) {
     console.error("[Tixy] poll:", err.message);
     return json({ ok: false, error: err.message }, 500);
