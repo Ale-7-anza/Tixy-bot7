@@ -10,7 +10,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const UNSUPPORTED_REPLY = "Por ahora solo puedo leer mensajes de texto ✍️ ¿Me lo escribís?";
+const UNSUPPORTED_REPLY = "Por acá no podemos escuchar audios ni ver fotos, ¿nos lo escribís así te ayudamos más rápido? 🙏";
 const DEFAULT_COMMENT_REPLY =
   "¡Hola! 👋 Soy Tixy, de TixPays. Contame: ¿querés info de un evento o estás organizando uno? Te ayudo por acá.";
 
