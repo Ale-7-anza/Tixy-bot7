@@ -2,6 +2,7 @@
 import crypto from "crypto";
 import { runPoll } from "../../../lib/poll.js";
 import { runCanal } from "../../../lib/canal.js";
+import { isGloballyPaused } from "../../../lib/settings.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,7 +25,7 @@ export async function GET(req) {
   if (!authorized(req)) return json({ error: "No autorizado" }, 401);
   if (process.env.BOT_ENABLED !== "true") return json({ ok: true, apagado: true });
   try {
-    const dms = await runPoll();
+    const dms = (await isGloballyPaused().catch(() => false)) ? { pausado: true } : await runPoll();
     const canal = await runCanal().catch((err) => ({ canal_error: err.message }));
     return json({ ok: true, ...dms, ...canal });
   } catch (err) {
