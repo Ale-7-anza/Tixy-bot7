@@ -1,0 +1,364 @@
+// API del panel de control. Todas las rutas (salvo login y setup) exigen sesión.
+import { ObjectId } from "mongodb";
+import { getBotDb, rememberSent } from "../../../../lib/db.js";
+import {
+  json, requireUser, isPanelRequest, logAction, hashPassword, verifyPassword,
+  createSessionToken, sessionCookie, clearCookie,
+} from "../../../../lib/panel/auth.js";
+import { moduleStatuses, MODULES, CLAUDE_TASKS } from "../../../../lib/panel/registry.js";
+import { nextRun } from "../../../../lib/panel/cron.js";
+import { listNotes, isGloballyPaused } from "../../../../lib/settings.js";
+import { apiGet, searchEvents } from "../../../../lib/publicapi.js";
+import { upcomingSlots, buildCanalMessage, canalEnabled } from "../../../../lib/canal.js";
+import { sendInstagramText } from "../../../../lib/meta.js";
+import { takeoverActive } from "../../../../lib/agent.js";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const convoId = (c) => `${c.channel}:${c.userId}`;
+const parseConvoId = (id) => {
+  const [channel, ...rest] = String(id || "").split(":");
+  return { channel, userId: rest.join(":") };
+};
+const toDate = (d) => (d ? new Date(d).toISOString() : null);
+const preview = (msgs = []) => {
+  const last = msgs[msgs.length - 1];
+  return last ? { rol: last.role, texto: String(last.content || "").slice(0, 140), at: toDate(last.at) } : null;
+};
+
+// ---------- Rutas públicas ----------
+async function login(req) {
+  const { usuario, password } = await req.json().catch(() => ({}));
+  const db = await getBotDb();
+  const u = String(usuario || "").trim().toLowerCase();
+  const since = new Date(Date.now() - 15 * 60e3);
+  const fails = await db.collection("panel_logins").countDocuments({ usuario: u, ok: false, at: { $gte: since } });
+  if (fails >= 5) return json({ error: "Demasiados intentos. Probá de nuevo en 15 minutos." }, 429);
+  const user = await db.collection("panel_users").findOne({ usuario: u, activo: true });
+  const ok = Boolean(user && verifyPassword(password, user.hash));
+  await db.collection("panel_logins").insertOne({ usuario: u, ok, at: new Date() });
+  if (!ok) return json({ error: "Usuario o contraseña incorrectos" }, 401);
+  await db.collection("panel_users").updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } });
+  await logAction(db, user, "Inició sesión");
+  return json({ ok: true }, 200, { "set-cookie": sessionCookie(createSessionToken(user)) });
+}
+
+async function setupInfo() {
+  const db = await getBotDb();
+  return json({ necesitaSetup: (await db.collection("panel_users").countDocuments({})) === 0 });
+}
+
+async function setup(req) {
+  const { token, nombre, usuario, password } = await req.json().catch(() => ({}));
+  const expected = (process.env.POLL_TOKEN || "").trim();
+  if (!expected || token !== expected) return json({ error: "La clave de instalación no es correcta" }, 401);
+  const db = await getBotDb();
+  if ((await db.collection("panel_users").countDocuments({})) > 0) return json({ error: "El panel ya está configurado" }, 409);
+  const u = String(usuario || "").trim().toLowerCase();
+  if (!/^[a-z0-9._-]{3,30}$/.test(u)) return json({ error: "Usuario: 3 a 30 letras, números, punto o guion" }, 400);
+  if (String(password || "").length < 8) return json({ error: "La contraseña tiene que tener al menos 8 caracteres" }, 400);
+  const doc = { usuario: u, nombre: String(nombre || u).slice(0, 40), rol: "admin", hash: hashPassword(password), activo: true, createdAt: new Date() };
+  const ins = await db.collection("panel_users").insertOne(doc);
+  await db.collection("panel_users").createIndex({ usuario: 1 }, { unique: true }).catch(() => {});
+  await logAction(db, doc, "Creó el panel");
+  return json({ ok: true }, 200, { "set-cookie": sessionCookie(createSessionToken({ ...doc, _id: ins.insertedId })) });
+}
+
+// ---------- Lectura ----------
+const GET_ROUTES = {
+  async me({ user }) { return { user }; },
+
+  async overview({ db }) {
+    const [modulos, actividad, casos] = await Promise.all([
+      moduleStatuses(db),
+      db.collection("panel_audit").find({}).sort({ at: -1 }).limit(12).toArray(),
+      db.collection("alerts").find({ resolved: { $ne: true } }).sort({ createdAt: -1 }).limit(5).toArray(),
+    ]);
+    return {
+      modulos,
+      casos: casos.map((a) => ({ id: String(a._id), usuario: a.profileName || a.userId, motivo: a.motivo, urgencia: a.urgencia, at: toDate(a.createdAt), conversacion: convoId(a) })),
+      actividad: actividad.map((a) => ({ at: toDate(a.at), nombre: a.nombre, accion: a.accion, detalle: a.detalle })),
+    };
+  },
+
+  async conversaciones({ db, url }) {
+    const filtro = url.searchParams.get("filtro") || "todas";
+    const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+    const query = filtro === "pausadas" ? { humanTakeover: true } : {};
+    const rows = await db.collection("conversations").find(query).sort({ updatedAt: -1 }).limit(80).toArray();
+    const open = await db.collection("alerts").find({ resolved: { $ne: true } }).toArray();
+    const withCase = new Set(open.map(convoId));
+    return {
+      conversaciones: rows
+        .filter((c) => !q || String(c.profileName || c.userId).toLowerCase().includes(q))
+        .filter((c) => filtro !== "casos" || withCase.has(convoId(c)))
+        .map((c) => ({
+          id: convoId(c), canal: c.channel, usuario: c.profileName || c.userId,
+          pausada: takeoverActive(c), caso: withCase.has(convoId(c)),
+          ultimo: preview(c.messages), at: toDate(c.updatedAt || c.lastBotReplyAt),
+        })),
+    };
+  },
+
+  async conversacion({ db, url }) {
+    const key = parseConvoId(url.searchParams.get("id"));
+    const c = await db.collection("conversations").findOne(key);
+    if (!c) return { error: "No existe esa conversación", status: 404 };
+    const casos = await db.collection("alerts").find({ ...key, resolved: { $ne: true } }).toArray();
+    return {
+      id: convoId(c), canal: c.channel, usuario: c.profileName || c.userId,
+      pausada: takeoverActive(c), motivoPausa: c.takeoverReason || null,
+      casos: casos.map((a) => ({ id: String(a._id), motivo: a.motivo, urgencia: a.urgencia, at: toDate(a.createdAt) })),
+      mensajes: (c.messages || []).map((m) => ({ rol: m.role, texto: m.content, at: toDate(m.at) })),
+    };
+  },
+
+  async casos({ db, url }) {
+    const ver = url.searchParams.get("ver") === "resueltos";
+    const rows = await db.collection("alerts").find(ver ? { resolved: true } : { resolved: { $ne: true } }).sort({ createdAt: -1 }).limit(60).toArray();
+    return {
+      casos: rows.map((a) => ({
+        id: String(a._id), usuario: a.profileName || a.userId, canal: a.channel, motivo: a.motivo, urgencia: a.urgencia,
+        ultimoMensaje: a.ultimoMensaje, at: toDate(a.createdAt), resuelto: Boolean(a.resolved), resueltoAt: toDate(a.resolvedAt),
+        resueltoPor: a.resolvedBy || null, conversacion: convoId(a),
+      })),
+    };
+  },
+
+  async canal({ db }) {
+    const events = (await apiGet("/api/events/public").catch(() => [])) || [];
+    const historial = await db.collection("canal").find({ texto: { $exists: true } }).sort({ at: -1 }).limit(30).toArray();
+    return {
+      activo: canalEnabled(),
+      proximos: upcomingSlots(new Date(), events, 10),
+      historial: historial.map((c) => ({ id: c._id, tipo: c.tipo, evento: c.evento, texto: c.texto, encuesta: c.encuesta || null, at: toDate(c.at), editado: toDate(c.editadoAt), editadoPor: c.editadoPor || null })),
+    };
+  },
+
+  async notas({ db }) {
+    const notas = await listNotes(async () => db);
+    return { notas: notas.map((n) => ({ id: String(n._id), texto: n.texto, at: toDate(n.createdAt), autor: n.autor || "Telegram" })) };
+  },
+
+  async seguimiento({ db }) {
+    const [state, enviados, bajas, promos, eventos] = await Promise.all([
+      db.collection("state").findOne({ _id: "followup" }),
+      db.collection("followups").find({}).sort({ createdAt: -1 }).limit(30).toArray(),
+      db.collection("optouts").countDocuments({}),
+      db.collection("promos").find({ activo: true }).toArray(),
+      searchEvents({}).catch(() => []),
+    ]);
+    return {
+      instalado: Boolean(state), modo: state?.mode || "off", ultimo: toDate(state?.lastRunAt), resultado: state?.lastResult || null,
+      bajas,
+      enviados: enviados.map((f) => ({ evento: f.evento, primero: toDate(f.sent?.h1), segundo: toDate(f.sent?.h24), at: toDate(f.createdAt) })),
+      promos: promos.map((p) => ({ eventoId: p._id, cupon: p.cupon })),
+      eventos,
+    };
+  },
+
+  async tareas() {
+    return { tareas: CLAUDE_TASKS.map((t) => ({ ...t, proxima: toDate(nextRun(t.cron)) })) };
+  },
+
+  async equipo({ db, user }) {
+    if (user.rol !== "admin") return { usuarios: [], soloAdmin: true };
+    const users = await db.collection("panel_users").find({}).sort({ createdAt: 1 }).toArray();
+    return { usuarios: users.map((u) => ({ id: String(u._id), usuario: u.usuario, nombre: u.nombre, rol: u.rol, activo: u.activo, ultimoIngreso: toDate(u.lastLoginAt) })) };
+  },
+
+  async actividad({ db }) {
+    const rows = await db.collection("panel_audit").find({}).sort({ at: -1 }).limit(100).toArray();
+    return { actividad: rows.map((a) => ({ at: toDate(a.at), nombre: a.nombre, accion: a.accion, detalle: a.detalle })) };
+  },
+
+  async estadoBot({ db }) {
+    return { pausado: await isGloballyPaused(async () => db), encendido: process.env.BOT_ENABLED === "true" };
+  },
+};
+
+// ---------- Acciones ----------
+const POST_ROUTES = {
+  async logout() { return { ok: true, _headers: { "set-cookie": clearCookie() } }; },
+
+  async modulo({ db, user, body }) {
+    const m = MODULES.find((x) => x.id === body.id);
+    if (!m?.action || !(m.acciones || []).includes(body.accion)) return { error: "Acción no disponible", status: 400 };
+    await m.action(db, body.accion);
+    await logAction(db, user, `${body.accion === "pausar" ? "Pausó" : "Reactivó"} ${m.nombre}`);
+    return { ok: true };
+  },
+
+  async conversacion({ db, user, body }) {
+    const key = parseConvoId(body.id);
+    const c = await db.collection("conversations").findOne(key);
+    if (!c) return { error: "No existe esa conversación", status: 404 };
+    const quien = c.profileName ? `@${c.profileName}` : c.userId;
+    if (body.accion === "responder") {
+      const texto = String(body.texto || "").trim();
+      if (!texto) return { error: "Escribí un mensaje", status: 400 };
+      if (c.channel !== "instagram") return { error: "Por ahora solo se puede responder por Instagram", status: 400 };
+      try {
+        await rememberSent(await sendInstagramText(c.userId, texto)).catch(() => {});
+      } catch (err) {
+        return { error: `Instagram no dejó enviarlo (¿pasaron más de 24 h desde su último mensaje?)`, status: 502 };
+      }
+      await db.collection("conversations").updateOne(key, {
+        $set: { humanTakeover: true, takeoverAt: new Date(), takeoverReason: `Responde ${user.nombre} desde el panel`, updatedAt: new Date() },
+        $push: { messages: { $each: [{ role: "assistant", content: `(Equipo · ${user.nombre}) ${texto}`, at: new Date() }], $slice: -60 } },
+      });
+      await logAction(db, user, `Respondió a ${quien}`, texto);
+      return { ok: true };
+    }
+    if (body.accion === "pausar" || body.accion === "reactivar") {
+      const pausar = body.accion === "pausar";
+      await db.collection("conversations").updateOne(key, pausar
+        ? { $set: { humanTakeover: true, takeoverAt: new Date(), takeoverReason: `Pausado por ${user.nombre}` } }
+        : { $set: { humanTakeover: false, resumedAt: new Date() } });
+      await logAction(db, user, `${pausar ? "Pausó" : "Reactivó"} a Tixy en el chat de ${quien}`);
+      return { ok: true };
+    }
+    return { error: "Acción no válida", status: 400 };
+  },
+
+  async caso({ db, user, body }) {
+    if (!ObjectId.isValid(body.id)) return { error: "Caso inválido", status: 400 };
+    const a = await db.collection("alerts").findOne({ _id: new ObjectId(body.id) });
+    if (!a) return { error: "No existe ese caso", status: 404 };
+    const reabrir = body.accion === "reabrir";
+    await db.collection("alerts").updateOne({ _id: a._id }, reabrir
+      ? { $set: { resolved: false }, $unset: { resolvedAt: "", resolvedBy: "" } }
+      : { $set: { resolved: true, resolvedAt: new Date(), resolvedBy: user.nombre } });
+    await logAction(db, user, `${reabrir ? "Reabrió" : "Resolvió"} el caso de ${a.profileName ? `@${a.profileName}` : a.userId}`, a.motivo);
+    return { ok: true };
+  },
+
+  async canal({ db, user, body }) {
+    const c = await db.collection("canal").findOne({ _id: body.id });
+    if (!c) return { error: "No existe ese mensaje", status: 404 };
+    if (body.accion === "editar") {
+      const texto = String(body.texto || "").trim();
+      if (!texto) return { error: "El texto no puede quedar vacío", status: 400 };
+      await db.collection("canal").updateOne({ _id: c._id }, { $set: { texto, editadoAt: new Date(), editadoPor: user.nombre } });
+      await logAction(db, user, "Editó un mensaje del canal", c.evento);
+      return { ok: true, texto };
+    }
+    if (body.accion === "regenerar") {
+      const events = (await apiGet("/api/events/public")) || [];
+      const evento = events.find((e) => e.name === c.evento) || events[0];
+      if (!evento) return { error: "No hay eventos publicados", status: 400 };
+      const msg = await buildCanalMessage({ tipo: c.tipo, evento }, { extra: `Versión anterior:\n${c.texto}\n\nCambios pedidos: ${String(body.cambios || "otra versión distinta").slice(0, 500)}` });
+      await db.collection("canal").updateOne({ _id: c._id }, { $set: { texto: msg.texto, encuesta: msg.encuesta, editadoAt: new Date(), editadoPor: user.nombre } });
+      await logAction(db, user, "Regeneró un mensaje del canal", body.cambios || "");
+      return { ok: true, texto: msg.texto, encuesta: msg.encuesta };
+    }
+    return { error: "Acción no válida", status: 400 };
+  },
+
+  async notas({ db, user, body }) {
+    if (body.accion === "agregar") {
+      const texto = String(body.texto || "").trim().slice(0, 400);
+      if (!texto) return { error: "Escribí la indicación", status: 400 };
+      await db.collection("notas").insertOne({ texto, activa: true, createdAt: new Date(), autor: user.nombre });
+      await logAction(db, user, "Agregó una indicación para Tixy", texto);
+      return { ok: true };
+    }
+    if (body.accion === "borrar" && ObjectId.isValid(body.id)) {
+      const n = await db.collection("notas").findOne({ _id: new ObjectId(body.id) });
+      await db.collection("notas").updateOne({ _id: new ObjectId(body.id) }, { $set: { activa: false, removedAt: new Date() } });
+      await logAction(db, user, "Borró una indicación", n?.texto || "");
+      return { ok: true };
+    }
+    return { error: "Acción no válida", status: 400 };
+  },
+
+  async seguimiento({ db, user, body }) {
+    const id = String(body.eventoId || "");
+    if (!id) return { error: "Elegí un evento", status: 400 };
+    const cupon = String(body.cupon || "").trim().slice(0, 40);
+    await db.collection("promos").updateOne({ _id: id }, cupon
+      ? { $set: { cupon, activo: true, updatedAt: new Date() } }
+      : { $set: { activo: false, updatedAt: new Date() } }, { upsert: Boolean(cupon) });
+    await logAction(db, user, cupon ? `Activó el cupón ${cupon}` : "Quitó un cupón", id);
+    return { ok: true };
+  },
+
+  async equipo({ db, user, body }) {
+    if (user.rol !== "admin") return { error: "Solo administradores", status: 403 };
+    if (body.accion === "crear") {
+      const u = String(body.usuario || "").trim().toLowerCase();
+      if (!/^[a-z0-9._-]{3,30}$/.test(u)) return { error: "Usuario: 3 a 30 letras, números, punto o guion", status: 400 };
+      if (String(body.password || "").length < 8) return { error: "La contraseña tiene que tener al menos 8 caracteres", status: 400 };
+      if (await db.collection("panel_users").findOne({ usuario: u })) return { error: "Ese usuario ya existe", status: 409 };
+      await db.collection("panel_users").insertOne({ usuario: u, nombre: String(body.nombre || u).slice(0, 40), rol: body.rol === "admin" ? "admin" : "operador", hash: hashPassword(body.password), activo: true, createdAt: new Date() });
+      await logAction(db, user, `Sumó a ${body.nombre || u} al equipo`, body.rol === "admin" ? "administrador" : "operador");
+      return { ok: true };
+    }
+    if (!ObjectId.isValid(body.id)) return { error: "Usuario inválido", status: 400 };
+    const target = await db.collection("panel_users").findOne({ _id: new ObjectId(body.id) });
+    if (!target) return { error: "No existe ese usuario", status: 404 };
+    if (body.accion === "desactivar" || body.accion === "activar") {
+      if (String(target._id) === user.id) return { error: "No podés desactivarte a vos mismo", status: 400 };
+      await db.collection("panel_users").updateOne({ _id: target._id }, { $set: { activo: body.accion === "activar" } });
+      await logAction(db, user, `${body.accion === "activar" ? "Activó" : "Desactivó"} a ${target.nombre}`);
+      return { ok: true };
+    }
+    if (body.accion === "password") {
+      if (String(body.password || "").length < 8) return { error: "La contraseña tiene que tener al menos 8 caracteres", status: 400 };
+      await db.collection("panel_users").updateOne({ _id: target._id }, { $set: { hash: hashPassword(body.password) } });
+      await logAction(db, user, `Cambió la contraseña de ${target.nombre}`);
+      return { ok: true };
+    }
+    return { error: "Acción no válida", status: 400 };
+  },
+
+  async password({ db, user, body }) {
+    const me = await db.collection("panel_users").findOne({ _id: new ObjectId(user.id) });
+    if (!verifyPassword(body.actual, me.hash)) return { error: "La contraseña actual no es correcta", status: 400 };
+    if (String(body.nueva || "").length < 8) return { error: "La nueva contraseña tiene que tener al menos 8 caracteres", status: 400 };
+    await db.collection("panel_users").updateOne({ _id: me._id }, { $set: { hash: hashPassword(body.nueva) } });
+    await logAction(db, user, "Cambió su contraseña");
+    return { ok: true };
+  },
+};
+
+const respond = (out) => {
+  if (out?.error) return json({ error: out.error }, out.status || 400);
+  const { _headers, ...rest } = out || {};
+  return json(rest, 200, _headers || {});
+};
+
+export async function GET(req, { params }) {
+  const [name] = (await params).path || [];
+  try {
+    if (name === "setup") return await setupInfo();
+    const handler = GET_ROUTES[name];
+    if (!handler) return json({ error: "No existe" }, 404);
+    const auth = await requireUser(req);
+    if (auth.error) return auth.error;
+    return respond(await handler({ ...auth, url: new URL(req.url) }));
+  } catch (err) {
+    console.error("[Panel]", name, err.message);
+    return json({ error: "Error del servidor" }, 500);
+  }
+}
+
+export async function POST(req, { params }) {
+  const [name] = (await params).path || [];
+  try {
+    if (!isPanelRequest(req)) return json({ error: "Solicitud inválida" }, 400);
+    if (name === "login") return await login(req);
+    if (name === "setup") return await setup(req);
+    const handler = POST_ROUTES[name];
+    if (!handler) return json({ error: "No existe" }, 404);
+    const auth = await requireUser(req);
+    if (auth.error) return auth.error;
+    const body = await req.json().catch(() => ({}));
+    return respond(await handler({ ...auth, body }));
+  } catch (err) {
+    console.error("[Panel]", name, err.message);
+    return json({ error: "Error del servidor" }, 500);
+  }
+}
