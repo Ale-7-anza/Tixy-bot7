@@ -6,7 +6,7 @@ import { claimEvent } from "../../../lib/db.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export const telegramSecret = () =>
   crypto.createHash("sha256").update(`tixy-telegram:${process.env.TELEGRAM_BOT_TOKEN || ""}`).digest("hex").slice(0, 48);

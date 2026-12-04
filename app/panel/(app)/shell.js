@@ -9,6 +9,7 @@ const NAV = [
   { href: "/panel/conversaciones", label: "Conversaciones", corto: "Chats", icon: "M4 5h16v11H8l-4 4z" },
   { href: "/panel/casos", label: "Casos", icon: "M12 3 2 20h20zM12 10v4m0 3v.01" },
   { href: "/panel/canal", label: "Canal", icon: "M3 10v4h3l5 4V6L6 10zm13-2a5 5 0 0 1 0 8m2-11a9 9 0 0 1 0 14" },
+  { href: "/panel/ideas", label: "Ideas", icon: "M9 18h6m-5 3h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3" },
   { href: "/panel/seguimiento", label: "Seguimiento", icon: "M4 6h16M4 12h10M4 18h6m7-3 2 2 4-4" },
   { href: "/panel/indicaciones", label: "Indicaciones", icon: "M5 4h14v16l-7-4-7 4z" },
   { href: "/panel/tareas", label: "Tareas de Claude", icon: "M12 7v5l3 3M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18" },

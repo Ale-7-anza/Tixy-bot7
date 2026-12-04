@@ -12,10 +12,12 @@ import { apiGet, searchEvents } from "../../../../lib/publicapi.js";
 import { upcomingSlots, buildCanalMessage, canalEnabled } from "../../../../lib/canal.js";
 import { sendInstagramText } from "../../../../lib/meta.js";
 import { takeoverActive } from "../../../../lib/agent.js";
+import { waitUntil } from "@vercel/functions";
+import { startIdeas, runIdeasJob, redesignPiece, getPiece, PASOS } from "../../../../lib/ideas.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const convoId = (c) => `${c.channel}:${c.userId}`;
 const parseConvoId = (id) => {
@@ -159,6 +161,27 @@ const GET_ROUTES = {
     };
   },
 
+  async ideas({ db }) {
+    const [rows, eventos] = await Promise.all([
+      db.collection("ideas").find({}).sort({ createdAt: -1 }).limit(20).toArray(),
+      searchEvents({}).catch(() => []),
+    ]);
+    const vencido = (r) => ["datos", "ideas", "pieza"].includes(r.estado) && Date.now() - new Date(r.updatedAt).getTime() > 6 * 60e3;
+    return {
+      eventos: (Array.isArray(eventos) ? eventos : []).map((e) => ({ id: e.evento_id, nombre: e.nombre, fecha: e.fecha })),
+      pedidos: rows.map((r) => {
+        const estado = vencido(r) ? "error" : r.estado;
+        return {
+          id: String(r._id), tema: r.tema, eventoId: r.eventoId, autor: r.autor, origen: r.origen,
+          estado, paso: PASOS[estado] || estado, at: toDate(r.createdAt), terminada: toDate(r.terminadaAt),
+          error: estado === "error" ? r.error || "Tardó demasiado y se cortó. Probá de nuevo." : null,
+          resumen: r.resultado?.resumen || "", ideas: r.resultado?.ideas || [],
+          piezas: r.piezas || [], piezasEnCurso: r.piezasEnCurso || [], version: new Date(r.updatedAt || r.createdAt).getTime(),
+        };
+      }),
+    };
+  },
+
   async tareas() {
     return { tareas: CLAUDE_TASKS.map((t) => ({ ...t, proxima: toDate(nextRun(t.cron)) })) };
   },
@@ -181,6 +204,35 @@ const GET_ROUTES = {
 
 // ---------- Acciones ----------
 const POST_ROUTES = {
+  async ideas({ db, user, body }) {
+    if (body.accion === "generar") {
+      let id;
+      try {
+        id = await startIdeas({ tema: body.tema, eventoId: body.eventoId, cantidad: body.cantidad, origen: "panel", autor: user.nombre }, { getDb: async () => db });
+      } catch (err) { return { error: err.message, status: 429 }; }
+      waitUntil(runIdeasJob(id, { getDb: async () => db }));
+      await logAction(db, user, "Pidió ideas de contenido", body.tema || "");
+      return { ok: true, id };
+    }
+    if (body.accion === "pieza") {
+      if (!ObjectId.isValid(body.id)) return { error: "No existe ese pedido", status: 404 };
+      const _id = new ObjectId(body.id);
+      const idx = Math.max(0, Number(body.idea) || 0);
+      const job = await db.collection("ideas").findOne({ _id });
+      if (!job?.resultado?.ideas?.[idx]) return { error: "No existe esa idea", status: 404 };
+      if ((job.piezasEnCurso || []).includes(idx)) return { error: "Esa pieza ya se está diseñando", status: 409 };
+      await db.collection("ideas").updateOne({ _id }, { $addToSet: { piezasEnCurso: idx }, $set: { updatedAt: new Date() } });
+      waitUntil((async () => {
+        try { await redesignPiece({ jobId: body.id, idx, cambios: body.cambios }, { getDb: async () => db }); }
+        catch (err) { console.warn("[Ideas] pieza:", err.message); }
+        await db.collection("ideas").updateOne({ _id }, { $pull: { piezasEnCurso: idx }, $set: { updatedAt: new Date() } });
+      })());
+      await logAction(db, user, body.cambios ? "Pidió otra versión de una pieza" : "Pidió una pieza", job.resultado.ideas[idx].titulo);
+      return { ok: true };
+    }
+    return { error: "Acción no válida", status: 400 };
+  },
+
   async logout() { return { ok: true, _headers: { "set-cookie": clearCookie() } }; },
 
   async modulo({ db, user, body }) {
@@ -324,6 +376,24 @@ const POST_ROUTES = {
   },
 };
 
+async function piezaPng(req, url) {
+  const auth = await requireUser(req);
+  if (auth.error) return auth.error;
+  const id = url.searchParams.get("id") || "";
+  const idx = Number(url.searchParams.get("idea") || 0);
+  if (!ObjectId.isValid(id)) return json({ error: "No existe" }, 404);
+  const p = await getPiece(auth.db, id, idx);
+  if (!p) return json({ error: "No existe" }, 404);
+  const name = `tixpays-idea-${id.slice(-5)}-${idx + 1}.png`;
+  return new Response(p.png, {
+    headers: {
+      "content-type": "image/png",
+      "cache-control": "private, max-age=31536000, immutable",
+      ...(url.searchParams.get("descargar") ? { "content-disposition": `attachment; filename="${name}"` } : {}),
+    },
+  });
+}
+
 const respond = (out) => {
   if (out?.error) return json({ error: out.error }, out.status || 400);
   const { _headers, ...rest } = out || {};
@@ -334,6 +404,7 @@ export async function GET(req, { params }) {
   const [name] = (await params).path || [];
   try {
     if (name === "setup") return await setupInfo();
+    if (name === "pieza") return await piezaPng(req, new URL(req.url));
     const handler = GET_ROUTES[name];
     if (!handler) return json({ error: "No existe" }, 404);
     const auth = await requireUser(req);
