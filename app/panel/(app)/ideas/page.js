@@ -171,7 +171,7 @@ function Pieza({ p, idx, idea, show, reload }) {
           <button className="pieza-msg pieza-cta" onClick={pedir} disabled={busy}>
             {fallo && <small className="pieza-err">{fallo}</small>}
             <span>{fallo ? "Reintentar pieza" : "Generar pieza"}</span>
-            <small>Vertical 4:5 con Higgsfield</small>
+            <small>Vertical 3:4 con Higgsfield</small>
           </button>
         )}
       </div>
