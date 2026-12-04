@@ -1,5 +1,5 @@
 // API del panel de control. Todas las rutas (salvo login y setup) exigen sesión.
-import { ObjectId } from "mongodb";
+import { ObjectId, Binary } from "mongodb";
 import { getBotDb, rememberSent } from "../../../../lib/db.js";
 import {
   json, requireUser, isPanelRequest, logAction, hashPassword, verifyPassword,
@@ -13,7 +13,8 @@ import { upcomingSlots, buildCanalMessage, canalEnabled } from "../../../../lib/
 import { sendInstagramText } from "../../../../lib/meta.js";
 import { takeoverActive } from "../../../../lib/agent.js";
 import { waitUntil } from "@vercel/functions";
-import { startIdeas, runIdeasJob, redesignPiece, getPiece, PASOS } from "../../../../lib/ideas.js";
+import { startIdeas, runIdeasJob, redesignPiece, getPiece, listReferences, bytes, PASOS, MAX_REFS } from "../../../../lib/ideas.js";
+import { higgsfieldEnabled } from "../../../../lib/higgsfield.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -167,7 +168,11 @@ const GET_ROUTES = {
       searchEvents({}).catch(() => []),
     ]);
     const vencido = (r) => ["datos", "ideas", "pieza"].includes(r.estado) && Date.now() - new Date(r.updatedAt).getTime() > 6 * 60e3;
+    const refs = await listReferences(db);
     return {
+      imagenes: higgsfieldEnabled(),
+      referencias: refs.map((r) => ({ id: String(r._id), nombre: r.nombre, nota: r.nota || "", logo: Boolean(r.logo), autor: r.autor, at: toDate(r.createdAt) })),
+      maxReferencias: MAX_REFS,
       eventos: (Array.isArray(eventos) ? eventos : []).map((e) => ({ id: e.evento_id, nombre: e.nombre, fecha: e.fecha })),
       pedidos: rows.map((r) => {
         const estado = vencido(r) ? "error" : r.estado;
@@ -175,6 +180,7 @@ const GET_ROUTES = {
           id: String(r._id), tema: r.tema, eventoId: r.eventoId, autor: r.autor, origen: r.origen,
           estado, paso: PASOS[estado] || estado, at: toDate(r.createdAt), terminada: toDate(r.terminadaAt),
           error: estado === "error" ? r.error || "Tardó demasiado y se cortó. Probá de nuevo." : null,
+          errorPieza: r.errorPieza || null,
           resumen: r.resultado?.resumen || "", ideas: r.resultado?.ideas || [],
           piezas: r.piezas || [], piezasEnCurso: r.piezasEnCurso || [], version: new Date(r.updatedAt || r.createdAt).getTime(),
         };
@@ -203,7 +209,40 @@ const GET_ROUTES = {
 };
 
 // ---------- Acciones ----------
+const REF_MIMES = ["image/jpeg", "image/png", "image/webp"];
 const POST_ROUTES = {
+  async referencias({ db, user, body }) {
+    const col = db.collection("ideas_referencias");
+    if (body.accion === "subir") {
+      if (!REF_MIMES.includes(body.mime)) return { error: "Subí una imagen JPG, PNG o WEBP", status: 400 };
+      const data = Buffer.from(String(body.data || ""), "base64");
+      if (!data.length || data.length > 3.5 * 1024 * 1024) return { error: "La imagen tiene que pesar menos de 3,5 MB", status: 400 };
+      if ((await col.countDocuments({})) >= MAX_REFS) return { error: `Hay un máximo de ${MAX_REFS} referencias. Borrá alguna para sumar otra.`, status: 409 };
+      const logo = Boolean(body.logo);
+      if (logo) await col.updateMany({}, { $set: { logo: false } });
+      await col.insertOne({ nombre: String(body.nombre || "Referencia").slice(0, 80), nota: String(body.nota || "").slice(0, 160), logo, mime: body.mime, data: new Binary(data), autor: user.nombre, createdAt: new Date() });
+      await logAction(db, user, logo ? "Subió el logo para las piezas" : "Subió una referencia de estilo", body.nombre || "");
+      return { ok: true };
+    }
+    if (!ObjectId.isValid(body.id)) return { error: "No existe esa referencia", status: 404 };
+    const _id = new ObjectId(body.id);
+    if (body.accion === "borrar") {
+      await col.deleteOne({ _id });
+      await logAction(db, user, "Borró una referencia de estilo", "");
+      return { ok: true };
+    }
+    if (body.accion === "logo") {
+      await col.updateMany({}, { $set: { logo: false } });
+      if (body.logo) await col.updateOne({ _id }, { $set: { logo: true } });
+      return { ok: true };
+    }
+    if (body.accion === "nota") {
+      await col.updateOne({ _id }, { $set: { nota: String(body.nota || "").slice(0, 160) } });
+      return { ok: true };
+    }
+    return { error: "Acción no válida", status: 400 };
+  },
+
   async ideas({ db, user, body }) {
     if (body.accion === "generar") {
       let id;
@@ -384,14 +423,24 @@ async function piezaPng(req, url) {
   if (!ObjectId.isValid(id)) return json({ error: "No existe" }, 404);
   const p = await getPiece(auth.db, id, idx);
   if (!p) return json({ error: "No existe" }, 404);
-  const name = `tixpays-idea-${id.slice(-5)}-${idx + 1}.png`;
+  const name = `tixpays-idea-${id.slice(-5)}-${idx + 1}.${(p.mime || "image/png").split("/")[1]}`;
   return new Response(p.png, {
     headers: {
-      "content-type": "image/png",
+      "content-type": p.mime || "image/png",
       "cache-control": "private, max-age=31536000, immutable",
       ...(url.searchParams.get("descargar") ? { "content-disposition": `attachment; filename="${name}"` } : {}),
     },
   });
+}
+
+async function referenciaImg(req, url) {
+  const auth = await requireUser(req);
+  if (auth.error) return auth.error;
+  const id = url.searchParams.get("id") || "";
+  if (!ObjectId.isValid(id)) return json({ error: "No existe" }, 404);
+  const r = await auth.db.collection("ideas_referencias").findOne({ _id: new ObjectId(id) });
+  if (!r) return json({ error: "No existe" }, 404);
+  return new Response(bytes(r.data), { headers: { "content-type": r.mime, "cache-control": "private, max-age=31536000, immutable" } });
 }
 
 const respond = (out) => {
@@ -405,6 +454,7 @@ export async function GET(req, { params }) {
   try {
     if (name === "setup") return await setupInfo();
     if (name === "pieza") return await piezaPng(req, new URL(req.url));
+    if (name === "referencia") return await referenciaImg(req, new URL(req.url));
     const handler = GET_ROUTES[name];
     if (!handler) return json({ error: "No existe" }, 404);
     const auth = await requireUser(req);

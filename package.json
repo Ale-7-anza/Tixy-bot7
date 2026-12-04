@@ -13,7 +13,6 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@resvg/resvg-js": "^2.6.2",
     "@vercel/functions": "^2.2.13",
     "mongodb": "^6.21.0",
     "next": "^15.5.28",

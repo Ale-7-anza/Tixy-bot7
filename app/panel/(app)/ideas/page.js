@@ -14,6 +14,106 @@ const EJEMPLOS = [
   "Cómo comprar consumiciones desde el celu",
 ];
 
+// Achica la imagen en el navegador antes de subirla (las referencias no necesitan más de 1600 px).
+const prepararImagen = async (file, logo) => {
+  const bmp = await createImageBitmap(file);
+  const max = logo ? 1000 : 1600;
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * k);
+  c.height = Math.round(bmp.height * k);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  const mime = logo ? "image/png" : "image/jpeg";
+  const blob = await new Promise((r) => c.toBlob(r, mime, 0.88));
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return { mime, data: btoa(bin) };
+};
+
+function Referencias({ data, show, reload }) {
+  const [subiendo, setSubiendo] = useState(0);
+  const [esLogo, setEsLogo] = useState(false);
+  const refs = data?.referencias || [];
+  const max = data?.maxReferencias || 12;
+  const lleno = refs.length >= max;
+
+  const subir = async (e) => {
+    const files = [...(e.target.files || [])].slice(0, max - refs.length);
+    e.target.value = "";
+    if (!files.length) return;
+    setSubiendo(files.length);
+    let ok = 0;
+    for (const [i, f] of files.entries()) {
+      try {
+        const img = await prepararImagen(f, esLogo && i === 0);
+        await api("referencias", { method: "POST", body: { accion: "subir", nombre: f.name.replace(/\.[^.]+$/, ""), logo: esLogo && i === 0, ...img } });
+        ok++;
+      } catch (err) { show(err.message, "alert"); }
+      setSubiendo(files.length - i - 1);
+    }
+    setEsLogo(false);
+    if (ok) show(ok === 1 ? "Referencia subida" : `${ok} referencias subidas`);
+    reload();
+  };
+  const accion = async (body, msg) => {
+    try { await api("referencias", { method: "POST", body }); if (msg) show(msg); reload(); }
+    catch (err) { show(err.message, "alert"); }
+  };
+
+  return (
+    <section className="panel-box refs">
+      <div className="box-head">
+        <div>
+          <h2>Referencias de estilo</h2>
+          <p className="muted small">Flyers, fotos de eventos o piezas que les gusten, y el logo. El Creativo las mira antes de cada pieza y elige cuáles pasarle a Higgsfield.</p>
+        </div>
+        <span className="muted small">{refs.length} de {max}</span>
+      </div>
+      {data && !data.imagenes && (
+        <p className="banner banner-warn">Para generar las piezas falta conectar Higgsfield. Las ideas y los guiones funcionan igual.</p>
+      )}
+      <ul className="ref-grid">
+        {refs.map((r) => (
+          <li key={r.id} className={`ref ${r.logo ? "is-logo" : ""}`}>
+            <div className="ref-img">
+              <img src={`/api/panel/referencia?id=${r.id}`} alt={r.nombre} loading="lazy" />
+              {r.logo && <span className="ref-badge">Logo</span>}
+            </div>
+            <input
+              className="ref-note"
+              defaultValue={r.nota}
+              placeholder="Qué tomar de esta"
+              aria-label={`Qué tomar de ${r.nombre}`}
+              maxLength={160}
+              onBlur={(e) => e.target.value !== r.nota && accion({ accion: "nota", id: r.id, nota: e.target.value }, "Nota guardada")}
+            />
+            <div className="ref-actions">
+              <button className="btn btn-sm btn-ghost" onClick={() => accion({ accion: "logo", id: r.id, logo: !r.logo }, r.logo ? "Ya no es el logo" : "Marcada como logo")}>
+                {r.logo ? "Quitar logo" : "Es el logo"}
+              </button>
+              <button className="btn btn-sm btn-ghost" onClick={() => accion({ accion: "borrar", id: r.id }, "Referencia borrada")} aria-label={`Borrar ${r.nombre}`}>Borrar</button>
+            </div>
+          </li>
+        ))}
+        {!lleno && (
+          <li className="ref ref-add">
+            <label className={`ref-drop ${subiendo ? "is-busy" : ""}`}>
+              <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={subir} disabled={Boolean(subiendo)} className="sr-only" />
+              <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+              <span>{subiendo ? `Subiendo ${subiendo}…` : "Subir imágenes"}</span>
+              <small>JPG, PNG o WEBP</small>
+            </label>
+            <label className="ref-check">
+              <input type="checkbox" checked={esLogo} onChange={(e) => setEsLogo(e.target.checked)} /> La primera es el logo
+            </label>
+          </li>
+        )}
+      </ul>
+    </section>
+  );
+}
+
 const piezaUrl = (p, idx, extra = "") => `/api/panel/pieza?id=${p.id}&idea=${idx}&v=${p.version}${extra}`;
 
 function Progreso({ p }) {
@@ -47,6 +147,7 @@ function Copiar({ texto, show, children = "Copiar" }) {
 
 function Pieza({ p, idx, idea, show, reload }) {
   const lista = p.piezas.includes(idx);
+  const fallo = idx === 0 && !lista && p.errorPieza;
   const haciendo = p.piezasEnCurso.includes(idx);
   const [cambios, setCambios] = useState("");
   const [abierto, setAbierto] = useState(false);
@@ -56,7 +157,7 @@ function Pieza({ p, idx, idea, show, reload }) {
     setBusy(true);
     try {
       await api("ideas", { method: "POST", body: { accion: "pieza", id: p.id, idea: idx, cambios: abierto ? cambios : "" } });
-      setAbierto(false); setCambios(""); show(lista ? "Diseñando otra versión" : "Diseñando la pieza"); reload();
+      setAbierto(false); setCambios(""); show(lista ? "Generando otra versión" : "Generando la pieza"); reload();
     } catch (e) { show(e.message, "alert"); }
     setBusy(false);
   };
@@ -64,12 +165,13 @@ function Pieza({ p, idx, idea, show, reload }) {
   return (
     <figure className="pieza">
       <div className={`pieza-frame ${haciendo ? "is-loading" : ""} ${!lista && !haciendo ? "is-empty" : ""}`}>
-        {haciendo && <span className="pieza-msg">Diseñando…</span>}
+        {haciendo && <span className="pieza-msg">Generando…<small>Tarda cerca de un minuto</small></span>}
         {!haciendo && lista && <img src={piezaUrl(p, idx)} alt={`Pieza para: ${idea.titulo}`} loading="lazy" width="1080" height="1350" />}
         {!haciendo && !lista && (
           <button className="pieza-msg pieza-cta" onClick={pedir} disabled={busy}>
-            <span>Diseñar pieza</span>
-            <small>1080 × 1350</small>
+            {fallo && <small className="pieza-err">{fallo}</small>}
+            <span>{fallo ? "Reintentar pieza" : "Generar pieza"}</span>
+            <small>Vertical 4:5 con Higgsfield</small>
           </button>
         )}
       </div>
@@ -77,9 +179,9 @@ function Pieza({ p, idx, idea, show, reload }) {
         <figcaption className="pieza-actions">
           {abierto ? (
             <>
-              <input className="input" value={cambios} onChange={(e) => setCambios(e.target.value)} placeholder="Ej: más grande la fecha, fondo lima" aria-label="Cambios para la pieza" autoFocus />
+              <input className="input" value={cambios} onChange={(e) => setCambios(e.target.value)} placeholder="Ej: más grande la fecha, más oscura" aria-label="Cambios para la pieza" autoFocus />
               <div className="actions">
-                <button className="btn btn-sm btn-primary" disabled={busy} onClick={pedir}>Rediseñar</button>
+                <button className="btn btn-sm btn-primary" disabled={busy || !cambios.trim()} onClick={pedir}>Generar con cambios</button>
                 <button className="btn btn-sm btn-ghost" onClick={() => setAbierto(false)}>Cancelar</button>
               </div>
             </>
@@ -212,7 +314,7 @@ export default function Ideas() {
       <header className="page-head">
         <div>
           <h1>Ideas de contenido</h1>
-          <p className="lede">El Creativo mira los eventos y lo que viene funcionando en @tixpays, y arma ideas con gancho, guion, caption y una pieza diseñada. También se las podés pedir por Telegram.</p>
+          <p className="lede">El Creativo mira los eventos y lo que viene funcionando en @tixpays, y arma ideas con gancho, guion y caption. La pieza la genera Higgsfield siguiendo sus referencias. También se las podés pedir por Telegram.</p>
         </div>
       </header>
 
@@ -241,6 +343,8 @@ export default function Ideas() {
           <button className="btn btn-primary ask-btn" disabled={busy}>{busy ? "Pidiendo…" : "Pedir ideas"}</button>
         </div>
       </form>
+
+      <Referencias data={data} show={show} reload={reload} />
 
       <section>
         <h2 className="section-title">Pedidos</h2>
