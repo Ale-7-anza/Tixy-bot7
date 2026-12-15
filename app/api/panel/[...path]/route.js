@@ -15,6 +15,7 @@ import { takeoverActive } from "../../../../lib/agent.js";
 import { waitUntil } from "@vercel/functions";
 import { startIdeas, runIdeasJob, redesignPiece, getPiece, listReferences, bytes, PASOS, MAX_REFS } from "../../../../lib/ideas.js";
 import { higgsfieldEnabled } from "../../../../lib/higgsfield.js";
+import { runGerente, resolveFinding, scoreSectores, porGravedad, SECTORES, INTERVALOS } from "../../../../lib/gerente.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -188,6 +189,35 @@ const GET_ROUTES = {
     };
   },
 
+  async gerente({ db }) {
+    const [abiertos, cerrados, revisiones, st] = await Promise.all([
+      db.collection("gerente_hallazgos").find({ estado: "abierto" }).toArray(),
+      db.collection("gerente_hallazgos").find({ estado: { $ne: "abierto" } }).sort({ resueltoAt: -1 }).limit(12).toArray(),
+      db.collection("gerente_revisiones").find({ tipo: { $ne: "rapida" } }).sort({ at: -1 }).limit(14).toArray(),
+      db.collection("state").findOne({ _id: "gerente" }),
+    ]);
+    abiertos.sort(porGravedad);
+    const puntajes = scoreSectores(abiertos);
+    const h = (x) => ({
+      id: x._id, corto: x.corto, sector: x.sector, bot: SECTORES[x.sector]?.bot || x.sector, severidad: x.severidad,
+      titulo: x.titulo, detalle: x.detalle, sugerencia: x.sugerencia || null, auto: x.auto !== false, veces: x.veces || 1,
+      primera: toDate(x.primera), ultima: toDate(x.ultima), estado: x.estado, resueltoAt: toDate(x.resueltoAt), resueltoPor: x.resueltoPor || null,
+      conversacion: x.ref?.userId ? `${x.ref.channel}:${x.ref.userId}` : null,
+    });
+    return {
+      activo: Boolean(st?.lastRunAt) && Date.now() - new Date(st.lastRunAt).getTime() < 20 * 60e3,
+      revisando: Boolean(st?.revisandoHasta && new Date(st.revisandoHasta) > new Date()),
+      ultima: toDate(st?.lastRunAt),
+      proximas: { rapida: toDate(st?.proximaRapida), dms: toDate(st?.proximaDms), calidad: toDate(st?.proximaCalidad) },
+      intervalos: Object.fromEntries(Object.entries(INTERVALOS).map(([k, v]) => [k, v / 60e3])),
+      calidad: st?.calidad ? { nota: st.calidad.nota, resumen: st.calidad.resumen, at: toDate(st.calidad.at), chats: st.calidad.chats } : null,
+      sectores: Object.entries(SECTORES).map(([id, s]) => ({ id, ...s, ...puntajes[id] })),
+      abiertos: abiertos.map(h),
+      cerrados: cerrados.map(h),
+      revisiones: revisiones.map((r) => ({ tipo: r.tipo, at: toDate(r.at), autor: r.autor, nota: r.nota ?? null, resumen: r.resumen || null, hallazgos: r.hallazgos ?? null, error: r.error || null })),
+    };
+  },
+
   async tareas() {
     return { tareas: CLAUDE_TASKS.map((t) => ({ ...t, proxima: toDate(nextRun(t.cron)) })) };
   },
@@ -211,6 +241,34 @@ const GET_ROUTES = {
 // ---------- Acciones ----------
 const REF_MIMES = ["image/jpeg", "image/png", "image/webp"];
 const POST_ROUTES = {
+  async gerente({ db, user, body }) {
+    if (body.accion === "revisar") {
+      const st = await db.collection("state").findOne({ _id: "gerente" });
+      if (st?.revisandoHasta && new Date(st.revisandoHasta) > new Date()) return { error: "Ya hay una revisión en marcha", status: 409 };
+      await db.collection("state").updateOne({ _id: "gerente" }, { $set: { revisandoHasta: new Date(Date.now() + 3 * 60e3) } }, { upsert: true });
+      waitUntil(runGerente({ getDb: async () => db, force: ["rapida", "dms", "calidad"], autor: user.nombre })
+        .catch((e) => console.warn("[Gerente] panel:", e.message))
+        .finally(() => db.collection("state").updateOne({ _id: "gerente" }, { $unset: { revisandoHasta: "" } })));
+      await logAction(db, user, "Le pidió una revisión al Gerente", "");
+      return { ok: true };
+    }
+    if (body.accion === "resolver" || body.accion === "descartar") {
+      const h = await resolveFinding(db, body.id, { estado: body.accion === "descartar" ? "descartado" : "resuelto", por: user.nombre });
+      if (!h) return { error: "No existe ese pendiente", status: 404 };
+      await logAction(db, user, body.accion === "descartar" ? "Descartó un pendiente del Gerente" : "Resolvió un pendiente del Gerente", h.titulo);
+      return { ok: true };
+    }
+    if (body.accion === "aplicar") {
+      const h = await db.collection("gerente_hallazgos").findOne({ _id: String(body.id || "") });
+      if (!h?.sugerencia) return { error: "Ese pendiente no tiene sugerencia", status: 400 };
+      await db.collection("notas").insertOne({ texto: h.sugerencia, activa: true, createdAt: new Date(), origen: "Gerente" });
+      await resolveFinding(db, h._id, { por: "Sugerencia aplicada" });
+      await logAction(db, user, "Aplicó una sugerencia del Gerente", h.sugerencia);
+      return { ok: true };
+    }
+    return { error: "Acción no válida", status: 400 };
+  },
+
   async referencias({ db, user, body }) {
     const col = db.collection("ideas_referencias");
     if (body.accion === "subir") {

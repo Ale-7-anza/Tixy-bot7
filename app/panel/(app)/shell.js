@@ -6,6 +6,7 @@ import { api } from "../client";
 
 const NAV = [
   { href: "/panel", label: "Inicio", icon: "M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" },
+  { href: "/panel/gerente", label: "Gerente", icon: "M9 11l2 2 4-4M12 3l7 3v5c0 4.5-3 8.3-7 9.5C8 19.3 5 15.5 5 11V6l7-3z" },
   { href: "/panel/conversaciones", label: "Conversaciones", corto: "Chats", icon: "M4 5h16v11H8l-4 4z" },
   { href: "/panel/casos", label: "Casos", icon: "M12 3 2 20h20zM12 10v4m0 3v.01" },
   { href: "/panel/canal", label: "Canal", icon: "M3 10v4h3l5 4V6L6 10zm13-2a5 5 0 0 1 0 8m2-11a9 9 0 0 1 0 14" },
@@ -16,7 +17,7 @@ const NAV = [
   { href: "/panel/equipo", label: "Equipo", icon: "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8m-7 10a7 7 0 0 1 14 0m1-10a3 3 0 1 0 0-6m2 16a6 6 0 0 0-3-5" },
 ];
 
-const MOBILE = ["/panel", "/panel/conversaciones", "/panel/casos", "/panel/canal"];
+const MOBILE = ["/panel", "/panel/gerente", "/panel/conversaciones", "/panel/casos"];
 
 function Icon({ d }) {
   return (
