@@ -15,6 +15,8 @@ import { takeoverActive } from "../../../../lib/agent.js";
 import { waitUntil } from "@vercel/functions";
 import { startIdeas, runIdeasJob, redesignPiece, getPiece, listReferences, bytes, PASOS, MAX_REFS } from "../../../../lib/ideas.js";
 import { higgsfieldEnabled } from "../../../../lib/higgsfield.js";
+import { BOTS, esBot, addNote, addCorrection, saveKnowledge, removeItem, trainingSummary, loadTraining, listNotes as notasDe, listCorrections, listKnowledge } from "../../../../lib/training.js";
+import { simulateReply } from "../../../../lib/agent.js";
 import { runGerente, resolveFinding, scoreSectores, porGravedad, SECTORES, INTERVALOS } from "../../../../lib/gerente.js";
 
 export const runtime = "nodejs";
@@ -218,6 +220,31 @@ const GET_ROUTES = {
     };
   },
 
+  async entrenamiento({ db, url }) {
+    const bot = esBot(url.searchParams.get("bot")) ? url.searchParams.get("bot") : "tixy";
+    const [sum, conteos] = await Promise.all([
+      trainingSummary(db, bot),
+      Promise.all(Object.keys(BOTS).map(async (b) => {
+        const [n, c, k] = await Promise.all([notasDe(db, b), listCorrections(db, b, 100), listKnowledge(db, b)]);
+        return [b, n.length + c.length + k.length];
+      })),
+    ]);
+    const conteo = Object.fromEntries(conteos);
+    const desc = ({ tipo, d }) => ({
+      tipo, at: toDate(d.removedAt || d.createdAt), quitado: !d.activa, autor: d.removedAt ? d.removedBy || "" : d.autor || "",
+      texto: tipo === "indicacion" ? d.texto : tipo === "correccion" ? d.bien : d.titulo,
+    });
+    return {
+      bot,
+      bots: Object.entries(BOTS).map(([id, b]) => ({ id, ...b, total: conteo[id] })),
+      indicaciones: sum.notes.map((n) => ({ id: String(n._id), texto: n.texto, autor: n.autor || (n.origen === "Gerente" ? "Gerente" : ""), origen: n.origen || "", at: toDate(n.createdAt) })),
+      correcciones: sum.corrections.map((c) => ({ id: String(c._id), contexto: c.contexto, mal: c.mal, bien: c.bien, porque: c.porque, autor: c.autor || "", origen: c.origen || "", at: toDate(c.createdAt), conversacion: c.ref?.conversacion || null })),
+      conocimiento: sum.knowledge.map((k) => ({ id: String(k._id), titulo: k.titulo, contenido: k.contenido, autor: k.autor || "", at: toDate(k.updatedAt || k.createdAt) })),
+      historial: sum.historial.map(desc),
+      puedeProbar: bot === "tixy",
+    };
+  },
+
   async tareas() {
     return { tareas: CLAUDE_TASKS.map((t) => ({ ...t, proxima: toDate(nextRun(t.cron)) })) };
   },
@@ -241,6 +268,48 @@ const GET_ROUTES = {
 // ---------- Acciones ----------
 const REF_MIMES = ["image/jpeg", "image/png", "image/webp"];
 const POST_ROUTES = {
+  async entrenamiento({ db, user, body }) {
+    const bot = body.bot;
+    if (!esBot(bot)) return { error: "Bot desconocido", status: 400 };
+    const meta = { autor: user.nombre, origen: "panel" };
+    const nombre = BOTS[bot].nombre;
+    try {
+      if (body.accion === "indicacion") {
+        await addNote(db, bot, body.texto, meta);
+        await logAction(db, user, `Le dio una indicación a ${nombre}`, String(body.texto).slice(0, 120));
+        return { ok: true };
+      }
+      if (body.accion === "correccion") {
+        await addCorrection(db, bot, { contexto: body.contexto, mal: body.mal, bien: body.bien, porque: body.porque, ref: body.ref }, meta);
+        await logAction(db, user, `Corrigió a ${nombre}`, String(body.bien).slice(0, 120));
+        return { ok: true };
+      }
+      if (body.accion === "conocimiento") {
+        await saveKnowledge(db, bot, { id: body.id, titulo: body.titulo, contenido: body.contenido }, meta);
+        await logAction(db, user, `${body.id ? "Actualizó" : "Le cargó"} conocimiento a ${nombre}`, body.titulo);
+        return { ok: true };
+      }
+      if (body.accion === "quitar") {
+        if (!(await removeItem(db, body.tipo, body.id, meta))) return { error: "No existe", status: 404 };
+        await logAction(db, user, `Le sacó algo del entrenamiento a ${nombre}`, body.tipo);
+        return { ok: true };
+      }
+      if (body.accion === "probar") {
+        if (bot !== "tixy") return { error: "Por ahora solo se puede probar a Tixy", status: 400 };
+        const mensaje = String(body.mensaje || "").trim().slice(0, 1000);
+        if (!mensaje) return { error: "Escribí un mensaje de prueba", status: 400 };
+        let training = await loadTraining(db, bot);
+        const borrador = String(body.borrador || "").trim().slice(0, 400);
+        if (borrador) training += `\n\nINDICACIÓN NUEVA (en prueba, aplicala): ${borrador}`;
+        const out = await simulateReply({ text: mensaje, training });
+        return { ok: true, ...out };
+      }
+    } catch (err) {
+      return { error: err.message, status: 400 };
+    }
+    return { error: "Acción no válida", status: 400 };
+  },
+
   async gerente({ db, user, body }) {
     if (body.accion === "revisar") {
       const st = await db.collection("state").findOne({ _id: "gerente" });
@@ -261,7 +330,7 @@ const POST_ROUTES = {
     if (body.accion === "aplicar") {
       const h = await db.collection("gerente_hallazgos").findOne({ _id: String(body.id || "") });
       if (!h?.sugerencia) return { error: "Ese pendiente no tiene sugerencia", status: 400 };
-      await db.collection("notas").insertOne({ texto: h.sugerencia, activa: true, createdAt: new Date(), origen: "Gerente" });
+      await db.collection("notas").insertOne({ bot: "tixy", texto: h.sugerencia, activa: true, createdAt: new Date(), origen: "Gerente" });
       await resolveFinding(db, h._id, { por: "Sugerencia aplicada" });
       await logAction(db, user, "Aplicó una sugerencia del Gerente", h.sugerencia);
       return { ok: true };
@@ -410,7 +479,7 @@ const POST_ROUTES = {
     if (body.accion === "agregar") {
       const texto = String(body.texto || "").trim().slice(0, 400);
       if (!texto) return { error: "Escribí la indicación", status: 400 };
-      await db.collection("notas").insertOne({ texto, activa: true, createdAt: new Date(), autor: user.nombre });
+      await db.collection("notas").insertOne({ bot: "tixy", texto, activa: true, createdAt: new Date(), autor: user.nombre });
       await logAction(db, user, "Agregó una indicación para Tixy", texto);
       return { ok: true };
     }

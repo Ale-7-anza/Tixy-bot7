@@ -9,7 +9,34 @@ const FILTROS = [
   { id: "pausadas", label: "En pausa" },
 ];
 
-function Mensaje({ m }) {
+function Corregir({ m, anterior, convo, onDone }) {
+  const [bien, setBien] = useState("");
+  const [porque, setPorque] = useState("");
+  const [busy, setBusy] = useState(false);
+  const guardar = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api("entrenamiento", { method: "POST", body: { accion: "correccion", bot: "tixy", contexto: anterior ? `El cliente escribió: "${anterior}"` : "", mal: m.texto, bien, porque, ref: { conversacion: convo, at: m.at } } });
+      onDone("Tixy aprendió la corrección");
+    } catch (err) { onDone(err.message, "alert"); }
+    setBusy(false);
+  };
+  return (
+    <form className="fix" onSubmit={guardar}>
+      <label className="label" htmlFor={`fix-${m.at}`}>¿Cómo tendría que haber respondido?</label>
+      <textarea id={`fix-${m.at}`} rows={3} value={bien} onChange={(e) => setBien(e.target.value)} placeholder="Escribí la respuesta correcta, como la mandarías vos" autoFocus />
+      <input className="input" value={porque} onChange={(e) => setPorque(e.target.value)} placeholder="Por qué (opcional): así lo aplica en casos parecidos" aria-label="Por qué" maxLength={400} />
+      <div className="actions">
+        <button className="btn btn-sm btn-primary" disabled={busy || !bien.trim()}>Enseñarle a Tixy</button>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => onDone(null)}>Cancelar</button>
+      </div>
+    </form>
+  );
+}
+
+function Mensaje({ m, anterior, convo, show }) {
+  const [corrigiendo, setCorrigiendo] = useState(false);
   const equipo = m.rol === "assistant" && /^\(Equipo/.test(m.texto);
   const sistema = m.rol === "user" && /^\(.*automático.*\)$/i.test(m.texto);
   const texto = equipo ? m.texto.replace(/^\(Equipo[^)]*\)\s*/, "") : m.texto;
@@ -20,6 +47,12 @@ function Mensaje({ m }) {
       {quien && <span className="msg-who">{quien}</span>}
       <p>{texto}</p>
       <time>{fecha(m.at, { weekday: undefined })}</time>
+      {m.rol === "assistant" && !equipo && !corrigiendo && (
+        <button className="msg-fix" onClick={() => setCorrigiendo(true)}>Corregir</button>
+      )}
+      {corrigiendo && (
+        <Corregir m={m} anterior={anterior} convo={convo} onDone={(t, tone) => { setCorrigiendo(false); if (t) show(t, tone); }} />
+      )}
     </li>
   );
 }
@@ -66,7 +99,10 @@ function Detalle({ id, onBack, onChanged }) {
         </div>
       )}
       <ol className="msgs">
-        {data.mensajes.map((m, i) => <Mensaje key={i} m={m} />)}
+        {data.mensajes.map((m, i) => (
+          <Mensaje key={i} m={m} convo={id} show={show}
+            anterior={m.rol === "assistant" ? [...data.mensajes.slice(0, i)].reverse().find((x) => x.rol === "user")?.texto : null} />
+        ))}
         <li ref={end} aria-hidden="true" />
       </ol>
       <form className="composer" onSubmit={(e) => { e.preventDefault(); texto.trim() && act("responder", { texto }); }}>

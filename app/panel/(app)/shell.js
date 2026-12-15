@@ -12,7 +12,7 @@ const NAV = [
   { href: "/panel/canal", label: "Canal", icon: "M3 10v4h3l5 4V6L6 10zm13-2a5 5 0 0 1 0 8m2-11a9 9 0 0 1 0 14" },
   { href: "/panel/ideas", label: "Ideas", icon: "M9 18h6m-5 3h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3" },
   { href: "/panel/seguimiento", label: "Seguimiento", icon: "M4 6h16M4 12h10M4 18h6m7-3 2 2 4-4" },
-  { href: "/panel/indicaciones", label: "Indicaciones", icon: "M5 4h14v16l-7-4-7 4z" },
+  { href: "/panel/entrenamiento", label: "Entrenamiento", icon: "M2 9l10-5 10 5-10 5zm4 2v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5M22 9v6" },
   { href: "/panel/tareas", label: "Tareas de Claude", icon: "M12 7v5l3 3M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18" },
   { href: "/panel/equipo", label: "Equipo", icon: "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8m-7 10a7 7 0 0 1 14 0m1-10a3 3 0 1 0 0-6m2 16a6 6 0 0 0-3-5" },
 ];
