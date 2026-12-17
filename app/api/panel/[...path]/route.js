@@ -15,6 +15,8 @@ import { takeoverActive } from "../../../../lib/agent.js";
 import { waitUntil } from "@vercel/functions";
 import { startIdeas, runIdeasJob, redesignPiece, getPiece, listReferences, bytes, PASOS, MAX_REFS } from "../../../../lib/ideas.js";
 import { higgsfieldEnabled } from "../../../../lib/higgsfield.js";
+import { restoreItem } from "../../../../lib/training.js";
+import { eventoFields } from "../../../../lib/vigencia.js";
 import { BOTS, esBot, addNote, addCorrection, saveKnowledge, removeItem, trainingSummary, loadTraining, listNotes as notasDe, listCorrections, listKnowledge } from "../../../../lib/training.js";
 import { simulateReply } from "../../../../lib/agent.js";
 import { runGerente, resolveFinding, scoreSectores, porGravedad, SECTORES, INTERVALOS } from "../../../../lib/gerente.js";
@@ -230,16 +232,18 @@ const GET_ROUTES = {
       })),
     ]);
     const conteo = Object.fromEntries(conteos);
+    const vig = (d) => (d.evento?.nombre ? { evento: d.evento.nombre, venceAt: toDate(d.venceAt) } : {});
     const desc = ({ tipo, d }) => ({
+      id: String(d._id), archivado: Boolean(d.archivado), evento: d.evento?.nombre || null,
       tipo, at: toDate(d.removedAt || d.createdAt), quitado: !d.activa, autor: d.removedAt ? d.removedBy || "" : d.autor || "",
       texto: tipo === "indicacion" ? d.texto : tipo === "correccion" ? d.bien : d.titulo,
     });
     return {
       bot,
       bots: Object.entries(BOTS).map(([id, b]) => ({ id, ...b, total: conteo[id] })),
-      indicaciones: sum.notes.map((n) => ({ id: String(n._id), texto: n.texto, autor: n.autor || (n.origen === "Gerente" ? "Gerente" : ""), origen: n.origen || "", at: toDate(n.createdAt) })),
-      correcciones: sum.corrections.map((c) => ({ id: String(c._id), contexto: c.contexto, mal: c.mal, bien: c.bien, porque: c.porque, autor: c.autor || "", origen: c.origen || "", at: toDate(c.createdAt), conversacion: c.ref?.conversacion || null })),
-      conocimiento: sum.knowledge.map((k) => ({ id: String(k._id), titulo: k.titulo, contenido: k.contenido, autor: k.autor || "", at: toDate(k.updatedAt || k.createdAt) })),
+      indicaciones: sum.notes.map((n) => ({ ...vig(n), id: String(n._id), texto: n.texto, autor: n.autor || (n.origen === "Gerente" ? "Gerente" : ""), origen: n.origen || "", at: toDate(n.createdAt) })),
+      correcciones: sum.corrections.map((c) => ({ ...vig(c), id: String(c._id), contexto: c.contexto, mal: c.mal, bien: c.bien, porque: c.porque, autor: c.autor || "", origen: c.origen || "", at: toDate(c.createdAt), conversacion: c.ref?.conversacion || null })),
+      conocimiento: sum.knowledge.map((k) => ({ ...vig(k), id: String(k._id), titulo: k.titulo, contenido: k.contenido, autor: k.autor || "", at: toDate(k.updatedAt || k.createdAt) })),
       historial: sum.historial.map(desc),
       puedeProbar: bot === "tixy",
     };
@@ -274,13 +278,19 @@ const POST_ROUTES = {
     const meta = { autor: user.nombre, origen: "panel" };
     const nombre = BOTS[bot].nombre;
     try {
+      const extra = body.evento ? await eventoFields(db, body.evento) : {};
+      if (body.accion === "reactivar") {
+        if (!(await restoreItem(db, body.tipo, body.id, meta))) return { error: "No existe", status: 404 };
+        await logAction(db, user, `Reactivó algo archivado de ${nombre}`, body.tipo);
+        return { ok: true };
+      }
       if (body.accion === "indicacion") {
-        await addNote(db, bot, body.texto, meta);
+        await addNote(db, bot, body.texto, { ...meta, extra });
         await logAction(db, user, `Le dio una indicación a ${nombre}`, String(body.texto).slice(0, 120));
         return { ok: true };
       }
       if (body.accion === "correccion") {
-        await addCorrection(db, bot, { contexto: body.contexto, mal: body.mal, bien: body.bien, porque: body.porque, ref: body.ref }, meta);
+        await addCorrection(db, bot, { contexto: body.contexto, mal: body.mal, bien: body.bien, porque: body.porque, ref: body.ref }, { ...meta, extra });
         await logAction(db, user, `Corrigió a ${nombre}`, String(body.bien).slice(0, 120));
         return { ok: true };
       }

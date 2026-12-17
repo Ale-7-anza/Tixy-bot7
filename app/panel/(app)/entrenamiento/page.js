@@ -5,6 +5,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { api, useLive, cuando, Toast, useToast } from "../../client";
 
 const TIPO = { indicacion: "Indicación", correccion: "Corrección", conocimiento: "Conocimiento" };
+const dia = (iso) => new Date(iso).toLocaleDateString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", day: "numeric", month: "numeric" });
+
+// Lo que es de un evento puntual se archiva solo cuando el evento termina.
+function Vigencia({ x }) {
+  if (!x.evento) return null;
+  return <span className="vig" title="Se archiva sola cuando termina el evento">Solo para {x.evento}{x.venceAt ? ` · se archiva el ${dia(x.venceAt)}` : ""}</span>;
+}
 
 function Indicaciones({ data, bot, accion }) {
   const [texto, setTexto] = useState("");
@@ -26,7 +33,7 @@ function Indicaciones({ data, bot, accion }) {
           {data.indicaciones.map((n) => (
             <li key={n.id}>
               <p>{n.texto}</p>
-              <span className="muted small">{n.origen === "Gerente" ? "Sugerida por el Gerente" : n.autor || "Equipo"} · {cuando(n.at)}</span>
+              <span className="muted small">{n.origen === "Gerente" ? "Sugerida por el Gerente" : n.autor || "Equipo"} · {cuando(n.at)} <Vigencia x={n} /></span>
               <button className="btn btn-sm btn-ghost" onClick={() => accion({ accion: "quitar", tipo: "indicacion", id: n.id }, "Indicación quitada")}>Quitar</button>
             </li>
           ))}
@@ -67,6 +74,7 @@ function Correcciones({ data, accion }) {
       <ul className="fixes">
         {data.correcciones.map((c) => (
           <li key={c.id} className="fix-card">
+            {c.evento && <Vigencia x={c} />}
             {c.contexto && <p className="fix-ctx">{c.contexto}</p>}
             {c.mal && <p className="fix-no"><b>Así no</b>{c.mal}</p>}
             <p className="fix-yes"><b>Así sí</b>{c.bien}</p>
@@ -103,7 +111,7 @@ function Documento({ k, accion }) {
   return (
     <li className="doc">
       <details>
-        <summary><b>{k.titulo}</b><span className="muted small">{k.contenido.length.toLocaleString("es-AR")} caracteres · {cuando(k.at)}</span></summary>
+        <summary><b>{k.titulo} <Vigencia x={k} /></b><span className="muted small">{k.contenido.length.toLocaleString("es-AR")} caracteres · {cuando(k.at)}</span></summary>
         <p className="doc-body">{k.contenido}</p>
         <div className="actions">
           <button className="btn btn-sm btn-ghost" onClick={() => setEdit(true)}>Editar</button>
@@ -175,7 +183,7 @@ function Probador({ show }) {
   );
 }
 
-function Historial({ data }) {
+function Historial({ data, accion }) {
   if (!data.historial.length) return null;
   return (
     <section className="panel-box" aria-labelledby="hist">
@@ -184,7 +192,10 @@ function Historial({ data }) {
         {data.historial.map((h, i) => (
           <li key={i} className={h.quitado ? "is-closed" : ""}>
             <time>{cuando(h.at)}</time>
-            <span>{h.quitado ? "Quitó" : "Aprendió"} {TIPO[h.tipo].toLowerCase()}: {String(h.texto || "").slice(0, 90)}{h.autor ? ` · ${h.autor}` : ""}</span>
+            <span>
+              {h.archivado ? `Archivó (terminó ${h.evento || "el evento"})` : h.quitado ? "Quitó" : "Aprendió"} {TIPO[h.tipo].toLowerCase()}: {String(h.texto || "").slice(0, 90)}{h.autor && !h.archivado ? ` · ${h.autor}` : ""}
+              {h.archivado && h.quitado && <button className="msg-fix log-act" onClick={() => accion({ accion: "reactivar", tipo: h.tipo, id: h.id }, "Reactivado: vuelve a aplicarlo siempre")}>Reactivar</button>}
+            </span>
           </li>
         ))}
       </ol>
@@ -212,7 +223,7 @@ function Entrenamiento() {
       <header className="page-head">
         <div>
           <h1>Entrenamiento</h1>
-          <p className="lede">Cada bot aprende por separado: lo que le enseñás a uno no lo ve otro. También les podés enseñar desde su tema en el grupo de Telegram de la oficina.</p>
+          <p className="lede">Cada bot aprende por separado: lo que le enseñás a uno no lo ve otro. Lo que es de un evento puntual se archiva solo cuando el evento termina; el Gerente revisa la cartelera de TixPays todos los días.</p>
         </div>
       </header>
 
@@ -237,7 +248,7 @@ function Entrenamiento() {
           </div>
           <aside className="train-side">
             {data.puedeProbar && <Probador show={show} />}
-            <Historial data={data} />
+            <Historial data={data} accion={accion} />
           </aside>
         </div>
       )}

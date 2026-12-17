@@ -318,6 +318,9 @@
 
 
 /* ---------- Entrenamiento ---------- */
+.vig { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 6px; background: rgba(255, 203, 82, 0.12); color: var(--ambar); font-size: 12px; font-weight: 650; font-style: normal; vertical-align: 1px; }
+.fix-card > .vig { align-self: flex-start; margin-left: 0; }
+.log-act { display: inline; margin-left: 8px; }
 .msg-fix { align-self: flex-end; margin-top: 4px; background: none; border: 0; padding: 2px 0; font: inherit; font-size: 12.5px; font-weight: 650; color: var(--lima); cursor: pointer; opacity: 0.75; }
 .msg-fix:hover, .msg-fix:focus-visible { opacity: 1; text-decoration: underline; }
 .fix { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed rgba(180, 216, 25, 0.35); min-width: min(420px, 70vw); }
