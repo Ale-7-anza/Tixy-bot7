@@ -42,7 +42,8 @@
 .small { font-size: 13px; }
 
 /* ---------- Estructura ---------- */
-.shell { display: grid; grid-template-columns: 252px 1fr; min-height: 100vh; }
+.shell { display: grid; grid-template-columns: 252px minmax(0, 1fr); min-height: 100vh; }
+.shell > .main, .two-col > *, .tickets > *, .gerente-cols > *, .train-cols > *, .inbox > * { min-width: 0; }
 .side {
   position: sticky; top: 0; height: 100vh;
   display: flex; flex-direction: column; gap: 24px;
@@ -584,7 +585,15 @@
   .job-toggle { padding: 16px; }
   .job-body { padding: 0 12px 16px; }
   .idea-head h3 { font-size: 21px; }
-  .shell { grid-template-columns: 1fr; }
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .rows .row { flex-wrap: wrap; row-gap: 10px; }
+  .rows .row-main { flex: 1 1 calc(100% - 60px); }
+  .rows .row-main span { white-space: normal; }
+  .rows .row > .avatar + .row-main ~ .btn:first-of-type { margin-left: 52px; }
+  /* iOS hace zoom al escribir en campos de menos de 16 px */
+  .panel-root input, .panel-root textarea, .panel-root select { font-size: 16px; }
+  .inbox { height: calc(100dvh - 64px - env(safe-area-inset-bottom)); }
+  .desk-area { padding-right: 18px; }
   .side {
     position: fixed; inset: 0 auto 0 0; width: 280px; z-index: 40; transform: translateX(-100%);
     transition: transform 0.22s ease; box-shadow: var(--sombra);
