@@ -457,6 +457,7 @@
 
 /* ---------- Ideas (Creativo) ---------- */
 .mat-upload { display: grid; grid-template-columns: minmax(180px, 1.2fr) minmax(140px, 0.8fr) minmax(160px, 1fr) auto; gap: 12px; align-items: end; }
+.mat-check { grid-column: 1 / -2; align-self: center; }
 .mat-btn { height: 44px; padding: 0 18px; cursor: pointer; position: relative; overflow: hidden; }
 .ref-drop { position: relative; overflow: hidden; }
 .mat-btn.is-busy { opacity: 0.7; cursor: progress; }
@@ -534,7 +535,7 @@
 
 .idea { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 26px; padding: 22px; border-radius: var(--r-m); background: rgba(3, 12, 73, 0.55); border: 1px solid var(--linea-suave); }
 .pieza { margin: 0; display: flex; flex-direction: column; gap: 10px; position: sticky; top: 24px; align-self: start; }
-.pieza-frame { position: relative; aspect-ratio: 3 / 4; border-radius: 12px; overflow: hidden; background: var(--noche); border: 1px solid var(--linea); }
+.pieza-frame { position: relative; aspect-ratio: 4 / 5; border-radius: 12px; overflow: hidden; background: var(--noche); border: 1px solid var(--linea); }
 .pieza-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .pieza-frame.is-empty { border-style: dashed; background: repeating-linear-gradient(135deg, transparent 0 14px, rgba(160, 176, 255, 0.05) 14px 15px); }
 .pieza-frame.is-loading { background: linear-gradient(110deg, var(--noche) 30%, var(--tablero-2) 50%, var(--noche) 70%) 0 0 / 250% 100%; animation: shimmer 1.6s linear infinite; }
@@ -596,6 +597,7 @@
   .finding-when { margin-left: 0; width: 100%; }
   .ask-row { grid-template-columns: 1fr; }
   .mat-upload { grid-template-columns: 1fr; }
+  .mat-check { grid-column: auto; }
   .mat-btn { width: 100%; justify-content: center; }
   .ref-grid { grid-template-columns: repeat(2, 1fr); }
   .seg { display: flex; }

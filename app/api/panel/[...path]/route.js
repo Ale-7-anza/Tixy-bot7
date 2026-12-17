@@ -15,7 +15,7 @@ import { takeoverActive } from "../../../../lib/agent.js";
 import { waitUntil } from "@vercel/functions";
 import { startIdeas, runIdeasJob, redesignPiece, getPiece, listReferences, bytes, PASOS, MAX_REFS } from "../../../../lib/ideas.js";
 import { higgsfieldEnabled } from "../../../../lib/higgsfield.js";
-import { listCarpetas, addMaterial, updateMaterial, removeMaterial, TIPOS as TIPOS_MATERIAL, CARPETA_MARCA } from "../../../../lib/material.js";
+import { listCarpetas, addMaterial, updateMaterial, removeMaterial, replaceMaterialData, TIPOS as TIPOS_MATERIAL, CARPETA_MARCA } from "../../../../lib/material.js";
 import { restoreItem } from "../../../../lib/training.js";
 import { eventoFields } from "../../../../lib/vigencia.js";
 import { BOTS, esBot, addNote, addCorrection, saveKnowledge, removeItem, trainingSummary, loadTraining, listNotes as notasDe, listCorrections, listKnowledge } from "../../../../lib/training.js";
@@ -201,7 +201,7 @@ const GET_ROUTES = {
       tipos: TIPOS_MATERIAL, marca: CARPETA_MARCA,
       carpetas: carpetas.map((c) => ({
         id: c.id, nombre: c.nombre, tipos: c.tipos,
-        items: c.items.map((m) => ({ id: String(m._id), tipo: m.tipo, nota: m.nota, nombre: m.nombre, autor: m.autor, origen: m.origen, at: toDate(m.createdAt) })),
+        items: c.items.map((m) => ({ id: String(m._id), tipo: m.tipo, nota: m.nota, nombre: m.nombre, autor: m.autor, origen: m.origen, at: toDate(m.createdAt), recorte: Boolean(m.sinFondo), v: new Date(m.recortadaAt || m.createdAt).getTime() })),
       })),
     };
   },
@@ -293,6 +293,7 @@ const POST_ROUTES = {
         return { ok: true };
       }
       if (body.accion === "editar") return (await updateMaterial(db, body.id, body)) ? { ok: true } : { error: "No existe", status: 404 };
+      if (body.accion === "reemplazar") return (await replaceMaterialData(db, body.id, body)) ? { ok: true } : { error: "No existe", status: 404 };
       if (body.accion === "borrar") {
         if (!(await removeMaterial(db, body.id))) return { error: "No existe", status: 404 };
         await logAction(db, user, "Borró material gráfico", "");

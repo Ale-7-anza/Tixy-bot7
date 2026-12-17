@@ -114,10 +114,61 @@ function Referencias({ data, show, reload }) {
   );
 }
 
+// Quitar el fondo en el navegador (MODNet, licencia Apache 2.0). El modelo se baja una sola vez (~25 MB).
+const TRANSFORMERS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3";
+let modnet = null;
+const cargarModnet = async () => {
+  if (modnet) return modnet;
+  const t = await import(/* webpackIgnore: true */ TRANSFORMERS);
+  const [model, processor] = await Promise.all([
+    t.AutoModel.from_pretrained("Xenova/modnet", { dtype: "fp32" }),
+    t.AutoProcessor.from_pretrained("Xenova/modnet"),
+  ]);
+  modnet = { t, model, processor };
+  return modnet;
+};
+
+/** Devuelve la imagen recortada (PNG con transparencia), achicada a 1600 px como máximo. */
+const quitarFondo = async (blob) => {
+  const { t, model, processor } = await cargarModnet();
+  const image = await t.RawImage.fromBlob(blob);
+  const { pixel_values } = await processor(image);
+  const { output } = await model({ input: pixel_values });
+  const mask = await t.RawImage.fromTensor(output[0].mul(255).to("uint8")).resize(image.width, image.height);
+  const bmp = await createImageBitmap(blob);
+  const full = document.createElement("canvas");
+  full.width = image.width; full.height = image.height;
+  const ctx = full.getContext("2d");
+  ctx.drawImage(bmp, 0, 0, image.width, image.height);
+  const px = ctx.getImageData(0, 0, image.width, image.height);
+  for (let i = 0; i < mask.data.length; i++) px.data[i * 4 + 3] = mask.data[i];
+  ctx.putImageData(px, 0, 0);
+  const k = Math.min(1, 1600 / Math.max(image.width, image.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(image.width * k); c.height = Math.round(image.height * k);
+  c.getContext("2d").drawImage(full, 0, 0, c.width, c.height);
+  const out = await new Promise((r) => c.toBlob(r, "image/png"));
+  const buf = new Uint8Array(await out.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return { mime: "image/png", data: btoa(bin) };
+};
+
 const TIPOS_MAT = { foto: "Foto", logo: "Logo", flyer: "Flyer oficial", otro: "Otro" };
 const PLURAL = { foto: "Fotos", logo: "Logos", flyer: "Flyers oficiales", otro: "Otros" };
 
-function Carpeta({ c, abierta, onToggle, accion }) {
+function Carpeta({ c, abierta, onToggle, accion, show }) {
+  const [recortando, setRecortando] = useState(null);
+  const recortar = async (m) => {
+    setRecortando(m.id);
+    try {
+      show("Quitando el fondo… la primera vez tarda un poco más");
+      const blob = await (await fetch(`/api/panel/materialimg?id=${m.id}`)).blob();
+      const img = await quitarFondo(blob);
+      await accion({ accion: "reemplazar", id: m.id, ...img }, "Listo: foto sin fondo");
+    } catch (e) { show(`No pude quitar el fondo: ${e.message}`, "alert"); }
+    setRecortando(null);
+  };
   return (
     <li className={`folder ${abierta ? "is-open" : ""}`}>
       <button className="folder-head" onClick={onToggle} aria-expanded={abierta}>
@@ -135,15 +186,22 @@ function Carpeta({ c, abierta, onToggle, accion }) {
           {c.items.map((m) => (
             <li key={m.id} className={`ref ${m.tipo === "logo" ? "is-logo" : ""}`}>
               <div className="ref-img">
-                <img src={`/api/panel/materialimg?id=${m.id}`} alt={m.nombre || TIPOS_MAT[m.tipo]} loading="lazy" />
-                <span className="ref-badge">{TIPOS_MAT[m.tipo]}</span>
+                <img src={`/api/panel/materialimg?id=${m.id}&v=${m.v || 0}`} alt={m.nombre || TIPOS_MAT[m.tipo]} loading="lazy" />
+                <span className="ref-badge">{TIPOS_MAT[m.tipo]}{m.recorte ? " · sin fondo" : ""}</span>
               </div>
               <select className="ref-note" value={m.tipo} aria-label="Tipo" onChange={(e) => accion({ accion: "editar", id: m.id, tipo: e.target.value }, "Tipo actualizado")}>
                 {Object.entries(TIPOS_MAT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
               <input className="ref-note" defaultValue={m.nota} placeholder="Nota (ej: sin fondo, versión blanca)" maxLength={160} aria-label="Nota"
                 onBlur={(e) => e.target.value !== m.nota && accion({ accion: "editar", id: m.id, nota: e.target.value }, "Nota guardada")} />
-              <button className="btn btn-sm btn-ghost" onClick={() => accion({ accion: "borrar", id: m.id }, "Imagen borrada")}>Borrar</button>
+              <div className="ref-actions">
+                {m.tipo === "foto" && !m.recorte && (
+                  <button className="btn btn-sm btn-ghost" disabled={recortando === m.id} onClick={() => recortar(m)}>
+                    {recortando === m.id ? "Recortando…" : "Quitar fondo"}
+                  </button>
+                )}
+                <button className="btn btn-sm btn-ghost" onClick={() => accion({ accion: "borrar", id: m.id }, "Imagen borrada")}>Borrar</button>
+              </div>
             </li>
           ))}
         </ul>
@@ -155,7 +213,7 @@ function Carpeta({ c, abierta, onToggle, accion }) {
 function Material({ show }) {
   const { data, reload } = useLive("material", 60000);
   const [abierta, setAbierta] = useState(null);
-  const [f, setF] = useState({ carpeta: "", tipo: "foto", nota: "" });
+  const [f, setF] = useState({ carpeta: "", tipo: "foto", nota: "", sinFondo: true });
   const [subiendo, setSubiendo] = useState(0);
   const accion = async (body, ok) => {
     try { await api("material", { method: "POST", body }); if (ok) show(ok); reload(); return true; }
@@ -170,7 +228,12 @@ function Material({ show }) {
     let ok = 0;
     for (const [i, file] of files.entries()) {
       try {
-        const img = await prepararImagen(file, f.tipo === "logo");
+        let img;
+        if (f.tipo === "foto" && f.sinFondo) {
+          try { img = await quitarFondo(file); }
+          catch (err) { show(`No pude quitar el fondo de ${file.name}; la subo con fondo.`, "alert"); }
+        }
+        img ||= await prepararImagen(file, f.tipo === "logo");
         await api("material", { method: "POST", body: { accion: "subir", carpeta: f.carpeta, tipo: f.tipo, nota: f.nota, nombre: file.name, ...img } });
         ok++;
       } catch (err) { show(err.message, "alert"); }
@@ -185,7 +248,7 @@ function Material({ show }) {
       <div className="box-head">
         <div>
           <h2>Material gráfico</h2>
-          <p className="muted small">Lo real que va en las piezas: fotos de artistas, logos y flyers oficiales, en una carpeta por artista, productora o evento. Si a una pieza le falta algo, el Creativo lo pide en vez de inventarlo. El logo de TixPays va en la carpeta “{data?.marca || "TixPays"}”.</p>
+          <p className="muted small">Lo real que va en las piezas, tal cual: fotos de artistas (mejor sin fondo, se recortan solas al subirlas), logos y flyers oficiales, en una carpeta por artista, productora o evento. Si a una pieza le falta algo, el Creativo lo pide en vez de inventarlo. El logo de TixPays va en la carpeta “{data?.marca || "TixPays"}”.</p>
         </div>
       </div>
       <div className="mat-upload">
@@ -201,15 +264,20 @@ function Material({ show }) {
         <label className="field">Nota (opcional)
           <input className="input" value={f.nota} onChange={(e) => setF({ ...f, nota: e.target.value })} placeholder="Ej: sin fondo" maxLength={160} />
         </label>
+        {f.tipo === "foto" && (
+          <label className="ref-check mat-check">
+            <input type="checkbox" checked={f.sinFondo} onChange={(e) => setF({ ...f, sinFondo: e.target.checked })} /> Quitarle el fondo (para recortar al artista)
+          </label>
+        )}
         <label className={`btn btn-primary mat-btn ${subiendo ? "is-busy" : ""}`}>
           <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={subir} disabled={Boolean(subiendo)} className="sr-only" />
-          {subiendo ? `Subiendo ${subiendo}…` : "Subir imágenes"}
+          {subiendo ? `${f.tipo === "foto" && f.sinFondo ? "Recortando y subiendo" : "Subiendo"} ${subiendo}…` : "Subir imágenes"}
         </label>
       </div>
       {data && !carpetas.length && <p className="empty small">Todavía no hay material. Empezá por la carpeta “TixPays” con los logos de la marca.</p>}
       <ul className="folders">
         {carpetas.map((c) => (
-          <Carpeta key={c.id} c={c} abierta={abierta === c.id || abierta === c.nombre.toLowerCase()} onToggle={() => setAbierta(abierta === c.id ? null : c.id)} accion={accion} />
+          <Carpeta key={c.id} c={c} abierta={abierta === c.id || abierta === c.nombre.toLowerCase()} onToggle={() => setAbierta(abierta === c.id ? null : c.id)} accion={accion} show={show} />
         ))}
       </ul>
       <p className="muted small">También podés mandárselas al Creativo por Telegram, en su tema, con la carpeta en el texto: “SABROSO · foto”.</p>
@@ -283,7 +351,7 @@ function Pieza({ p, idx, idea, show, reload }) {
           <button className="pieza-msg pieza-cta" onClick={pedir} disabled={busy}>
             {fallo && <small className="pieza-err">{fallo}</small>}
             <span>{fallo ? "Reintentar pieza" : "Generar pieza"}</span>
-            <small>Vertical 3:4 con Higgsfield</small>
+            <small>1080 × 1350, con tu material real</small>
           </button>
         )}
       </div>
