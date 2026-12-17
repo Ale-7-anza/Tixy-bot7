@@ -209,7 +209,7 @@ const GET_ROUTES = {
       conversacion: x.ref?.userId ? `${x.ref.channel}:${x.ref.userId}` : null,
     });
     return {
-      activo: Boolean(st?.lastRunAt) && Date.now() - new Date(st.lastRunAt).getTime() < 20 * 60e3,
+      activo: Boolean(st?.lastPingAt || st?.lastRunAt) && Date.now() - new Date(st.lastPingAt || st.lastRunAt).getTime() < 20 * 60e3,
       revisando: Boolean(st?.revisandoHasta && new Date(st.revisandoHasta) > new Date()),
       ultima: toDate(st?.lastRunAt),
       proximas: { rapida: toDate(st?.proximaRapida), dms: toDate(st?.proximaDms), calidad: toDate(st?.proximaCalidad) },

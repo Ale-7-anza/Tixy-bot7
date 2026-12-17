@@ -3,6 +3,7 @@
 import crypto from "crypto";
 import { runGerente } from "../../../lib/gerente.js";
 import { getBotDb } from "../../../lib/db.js";
+import { waitUntil } from "@vercel/functions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,15 +25,19 @@ const json = (data, status = 200) =>
 export async function GET(req) {
   if (!authorized(req)) return json({ error: "No autorizado" }, 401);
   if (process.env.GERENTE_ENABLED === "false") return json({ ok: true, apagado: true });
-  try {
-    const out = await runGerente();
-    const db = await getBotDb();
-    await db.collection("state").updateOne({ _id: "gerente" }, { $set: { lastRunAt: new Date(), lastResult: out } }, { upsert: true });
-    return json({ ok: true, ...out });
-  } catch (err) {
-    console.error("[Gerente]", err.message);
-    return json({ ok: false, error: err.message }, 500);
-  }
+  // Responde al toque (cron-job.org corta a los 30 s y desactiva el trabajo si falla seguido)
+  // y la revisión sigue en segundo plano.
+  const db = await getBotDb();
+  await db.collection("state").updateOne({ _id: "gerente" }, { $set: { lastPingAt: new Date() } }, { upsert: true });
+  waitUntil(
+    runGerente({ getDb: async () => db })
+      .then((out) => db.collection("state").updateOne({ _id: "gerente" }, { $set: { lastRunAt: new Date(), lastResult: out } }))
+      .catch(async (err) => {
+        console.error("[Gerente]", err.message);
+        await db.collection("state").updateOne({ _id: "gerente" }, { $set: { lastError: { at: new Date(), message: String(err.message).slice(0, 300) } } }).catch(() => {});
+      })
+  );
+  return json({ ok: true, revisando: true });
 }
 
 export const POST = GET;
