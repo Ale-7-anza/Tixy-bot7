@@ -15,6 +15,7 @@ import { takeoverActive } from "../../../../lib/agent.js";
 import { waitUntil } from "@vercel/functions";
 import { startIdeas, runIdeasJob, redesignPiece, getPiece, listReferences, bytes, PASOS, MAX_REFS } from "../../../../lib/ideas.js";
 import { higgsfieldEnabled } from "../../../../lib/higgsfield.js";
+import { listCarpetas, addMaterial, updateMaterial, removeMaterial, TIPOS as TIPOS_MATERIAL, CARPETA_MARCA } from "../../../../lib/material.js";
 import { restoreItem } from "../../../../lib/training.js";
 import { eventoFields } from "../../../../lib/vigencia.js";
 import { BOTS, esBot, addNote, addCorrection, saveKnowledge, removeItem, trainingSummary, loadTraining, listNotes as notasDe, listCorrections, listKnowledge } from "../../../../lib/training.js";
@@ -186,10 +187,22 @@ const GET_ROUTES = {
           estado, paso: PASOS[estado] || estado, at: toDate(r.createdAt), terminada: toDate(r.terminadaAt),
           error: estado === "error" ? r.error || "Tardó demasiado y se cortó. Probá de nuevo." : null,
           errorPieza: r.errorPieza || null,
+          faltaMaterial: r.faltaMaterial || {},
           resumen: r.resultado?.resumen || "", ideas: r.resultado?.ideas || [],
           piezas: r.piezas || [], piezasEnCurso: r.piezasEnCurso || [], version: new Date(r.updatedAt || r.createdAt).getTime(),
         };
       }),
+    };
+  },
+
+  async material({ db }) {
+    const carpetas = await listCarpetas(db);
+    return {
+      tipos: TIPOS_MATERIAL, marca: CARPETA_MARCA,
+      carpetas: carpetas.map((c) => ({
+        id: c.id, nombre: c.nombre, tipos: c.tipos,
+        items: c.items.map((m) => ({ id: String(m._id), tipo: m.tipo, nota: m.nota, nombre: m.nombre, autor: m.autor, origen: m.origen, at: toDate(m.createdAt) })),
+      })),
     };
   },
 
@@ -272,6 +285,24 @@ const GET_ROUTES = {
 // ---------- Acciones ----------
 const REF_MIMES = ["image/jpeg", "image/png", "image/webp"];
 const POST_ROUTES = {
+  async material({ db, user, body }) {
+    try {
+      if (body.accion === "subir") {
+        await addMaterial(db, body, { autor: user.nombre, origen: "panel" });
+        await logAction(db, user, "Subió material gráfico", `${body.carpeta} · ${TIPOS_MATERIAL[body.tipo] || "Otro"}`);
+        return { ok: true };
+      }
+      if (body.accion === "editar") return (await updateMaterial(db, body.id, body)) ? { ok: true } : { error: "No existe", status: 404 };
+      if (body.accion === "borrar") {
+        if (!(await removeMaterial(db, body.id))) return { error: "No existe", status: 404 };
+        await logAction(db, user, "Borró material gráfico", "");
+        return { ok: true };
+      }
+    } catch (err) {
+      return { error: err.message, status: 400 };
+    }
+    return { error: "Acción no válida", status: 400 };
+  },
   async entrenamiento({ db, user, body }) {
     const bot = body.bot;
     if (!esBot(bot)) return { error: "Bot desconocido", status: 400 };
@@ -570,6 +601,16 @@ async function piezaPng(req, url) {
   });
 }
 
+async function materialImg(req, url) {
+  const auth = await requireUser(req);
+  if (auth.error) return auth.error;
+  const id = url.searchParams.get("id") || "";
+  if (!ObjectId.isValid(id)) return json({ error: "No existe" }, 404);
+  const m = await auth.db.collection("material").findOne({ _id: new ObjectId(id) });
+  if (!m) return json({ error: "No existe" }, 404);
+  return new Response(bytes(m.data), { headers: { "content-type": m.mime, "cache-control": "private, max-age=31536000, immutable" } });
+}
+
 async function referenciaImg(req, url) {
   const auth = await requireUser(req);
   if (auth.error) return auth.error;
@@ -592,6 +633,7 @@ export async function GET(req, { params }) {
     if (name === "setup") return await setupInfo();
     if (name === "pieza") return await piezaPng(req, new URL(req.url));
     if (name === "referencia") return await referenciaImg(req, new URL(req.url));
+    if (name === "materialimg") return await materialImg(req, new URL(req.url));
     const handler = GET_ROUTES[name];
     if (!handler) return json({ error: "No existe" }, 404);
     const auth = await requireUser(req);

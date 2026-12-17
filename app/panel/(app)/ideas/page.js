@@ -66,7 +66,7 @@ function Referencias({ data, show, reload }) {
       <div className="box-head">
         <div>
           <h2>Referencias de estilo</h2>
-          <p className="muted small">Flyers, fotos de eventos o piezas que les gusten, y el logo. El Creativo las mira antes de cada pieza y elige cuáles pasarle a Higgsfield.</p>
+          <p className="muted small">Flyers o piezas que les gusten como inspiración de diseño (no van en la pieza: marcan el estilo). Las fotos de artistas y los logos van en Material gráfico.</p>
         </div>
         <span className="muted small">{refs.length} de {max}</span>
       </div>
@@ -114,6 +114,109 @@ function Referencias({ data, show, reload }) {
   );
 }
 
+const TIPOS_MAT = { foto: "Foto", logo: "Logo", flyer: "Flyer oficial", otro: "Otro" };
+const PLURAL = { foto: "Fotos", logo: "Logos", flyer: "Flyers oficiales", otro: "Otros" };
+
+function Carpeta({ c, abierta, onToggle, accion }) {
+  return (
+    <li className={`folder ${abierta ? "is-open" : ""}`}>
+      <button className="folder-head" onClick={onToggle} aria-expanded={abierta}>
+        <span className="folder-thumbs" aria-hidden="true">
+          {c.items.slice(0, 3).map((m) => <img key={m.id} src={`/api/panel/materialimg?id=${m.id}`} alt="" loading="lazy" />)}
+        </span>
+        <span className="folder-info">
+          <b>{c.nombre}</b>
+          <small>{Object.entries(c.tipos).map(([t, n]) => `${n} ${(n > 1 ? PLURAL[t] : TIPOS_MAT[t]).toLowerCase()}`).join(" · ")}</small>
+        </span>
+        <svg className="chev" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+      {abierta && (
+        <ul className="ref-grid folder-grid">
+          {c.items.map((m) => (
+            <li key={m.id} className={`ref ${m.tipo === "logo" ? "is-logo" : ""}`}>
+              <div className="ref-img">
+                <img src={`/api/panel/materialimg?id=${m.id}`} alt={m.nombre || TIPOS_MAT[m.tipo]} loading="lazy" />
+                <span className="ref-badge">{TIPOS_MAT[m.tipo]}</span>
+              </div>
+              <select className="ref-note" value={m.tipo} aria-label="Tipo" onChange={(e) => accion({ accion: "editar", id: m.id, tipo: e.target.value }, "Tipo actualizado")}>
+                {Object.entries(TIPOS_MAT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+              <input className="ref-note" defaultValue={m.nota} placeholder="Nota (ej: sin fondo, versión blanca)" maxLength={160} aria-label="Nota"
+                onBlur={(e) => e.target.value !== m.nota && accion({ accion: "editar", id: m.id, nota: e.target.value }, "Nota guardada")} />
+              <button className="btn btn-sm btn-ghost" onClick={() => accion({ accion: "borrar", id: m.id }, "Imagen borrada")}>Borrar</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+function Material({ show }) {
+  const { data, reload } = useLive("material", 60000);
+  const [abierta, setAbierta] = useState(null);
+  const [f, setF] = useState({ carpeta: "", tipo: "foto", nota: "" });
+  const [subiendo, setSubiendo] = useState(0);
+  const accion = async (body, ok) => {
+    try { await api("material", { method: "POST", body }); if (ok) show(ok); reload(); return true; }
+    catch (e) { show(e.message, "alert"); return false; }
+  };
+  const subir = async (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = "";
+    if (!files.length) return;
+    if (!f.carpeta.trim()) { show("Primero escribí a qué carpeta va", "alert"); return; }
+    setSubiendo(files.length);
+    let ok = 0;
+    for (const [i, file] of files.entries()) {
+      try {
+        const img = await prepararImagen(file, f.tipo === "logo");
+        await api("material", { method: "POST", body: { accion: "subir", carpeta: f.carpeta, tipo: f.tipo, nota: f.nota, nombre: file.name, ...img } });
+        ok++;
+      } catch (err) { show(err.message, "alert"); }
+      setSubiendo(files.length - i - 1);
+    }
+    if (ok) { show(ok === 1 ? "Imagen guardada" : `${ok} imágenes guardadas`); setAbierta(f.carpeta.toLowerCase()); }
+    reload();
+  };
+  const carpetas = data?.carpetas || [];
+  return (
+    <section className="panel-box refs">
+      <div className="box-head">
+        <div>
+          <h2>Material gráfico</h2>
+          <p className="muted small">Lo real que va en las piezas: fotos de artistas, logos y flyers oficiales, en una carpeta por artista, productora o evento. Si a una pieza le falta algo, el Creativo lo pide en vez de inventarlo. El logo de TixPays va en la carpeta “{data?.marca || "TixPays"}”.</p>
+        </div>
+      </div>
+      <div className="mat-upload">
+        <label className="field">Carpeta
+          <input className="input" list="carpetas" value={f.carpeta} onChange={(e) => setF({ ...f, carpeta: e.target.value })} placeholder="Ej: SABROSO, La Fábrica Disco, TixPays" maxLength={80} />
+          <datalist id="carpetas">{carpetas.map((c) => <option key={c.id} value={c.nombre} />)}</datalist>
+        </label>
+        <label className="field">Qué es
+          <select value={f.tipo} onChange={(e) => setF({ ...f, tipo: e.target.value })}>
+            {Object.entries(TIPOS_MAT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+        </label>
+        <label className="field">Nota (opcional)
+          <input className="input" value={f.nota} onChange={(e) => setF({ ...f, nota: e.target.value })} placeholder="Ej: sin fondo" maxLength={160} />
+        </label>
+        <label className={`btn btn-primary mat-btn ${subiendo ? "is-busy" : ""}`}>
+          <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={subir} disabled={Boolean(subiendo)} className="sr-only" />
+          {subiendo ? `Subiendo ${subiendo}…` : "Subir imágenes"}
+        </label>
+      </div>
+      {data && !carpetas.length && <p className="empty small">Todavía no hay material. Empezá por la carpeta “TixPays” con los logos de la marca.</p>}
+      <ul className="folders">
+        {carpetas.map((c) => (
+          <Carpeta key={c.id} c={c} abierta={abierta === c.id || abierta === c.nombre.toLowerCase()} onToggle={() => setAbierta(abierta === c.id ? null : c.id)} accion={accion} />
+        ))}
+      </ul>
+      <p className="muted small">También podés mandárselas al Creativo por Telegram, en su tema, con la carpeta en el texto: “SABROSO · foto”.</p>
+    </section>
+  );
+}
+
 const piezaUrl = (p, idx, extra = "") => `/api/panel/pieza?id=${p.id}&idea=${idx}&v=${p.version}${extra}`;
 
 function Progreso({ p }) {
@@ -147,7 +250,8 @@ function Copiar({ texto, show, children = "Copiar" }) {
 
 function Pieza({ p, idx, idea, show, reload }) {
   const lista = p.piezas.includes(idx);
-  const fallo = idx === 0 && !lista && p.errorPieza;
+  const faltan = !lista && p.faltaMaterial?.[idx];
+  const fallo = !faltan && idx === 0 && !lista && p.errorPieza;
   const haciendo = p.piezasEnCurso.includes(idx);
   const [cambios, setCambios] = useState("");
   const [abierto, setAbierto] = useState(false);
@@ -167,7 +271,15 @@ function Pieza({ p, idx, idea, show, reload }) {
       <div className={`pieza-frame ${haciendo ? "is-loading" : ""} ${!lista && !haciendo ? "is-empty" : ""}`}>
         {haciendo && <span className="pieza-msg">Generando…<small>Tarda cerca de un minuto</small></span>}
         {!haciendo && lista && <img src={piezaUrl(p, idx)} alt={`Pieza para: ${idea.titulo}`} loading="lazy" width="1080" height="1350" />}
-        {!haciendo && !lista && (
+        {!haciendo && !lista && faltan && (
+          <div className="pieza-msg pieza-faltan">
+            <b>Falta material</b>
+            <ul>{faltan.map((x) => <li key={x}>{x}</li>)}</ul>
+            <small>Subilo en Material gráfico (o mandáselo al Creativo por Telegram) y después:</small>
+            <button className="btn btn-sm btn-primary" onClick={pedir} disabled={busy}>Ya lo subí, generar</button>
+          </div>
+        )}
+        {!haciendo && !lista && !faltan && (
           <button className="pieza-msg pieza-cta" onClick={pedir} disabled={busy}>
             {fallo && <small className="pieza-err">{fallo}</small>}
             <span>{fallo ? "Reintentar pieza" : "Generar pieza"}</span>
@@ -344,6 +456,7 @@ export default function Ideas() {
         </div>
       </form>
 
+      <Material show={show} />
       <Referencias data={data} show={show} reload={reload} />
 
       <section>

@@ -9,6 +9,8 @@ import { handleBotMessage } from "../../../lib/trainer.js";
 import { BOTS } from "../../../lib/training.js";
 import { claimEvent } from "../../../lib/db.js";
 import { tgCall, getOficina, setupOficina, botDelTema, clearOficinaCache, TEMAS } from "../../../lib/telegram.js";
+import { imagenDelMensaje, guardarImagenTelegram } from "../../../lib/telegram-media.js";
+import { getBotDb } from "../../../lib/db.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,7 +31,9 @@ export async function POST(req) {
   if (req.headers.get("x-telegram-bot-api-secret-token") !== telegramSecret()) return new Response("forbidden", { status: 403 });
   const update = await req.json().catch(() => ({}));
   const msg = update.message || update.edited_message;
-  if (!msg?.text || msg.from?.is_bot) return new Response("ok");
+  if (!msg || msg.from?.is_bot) return new Response("ok");
+  const imagen = imagenDelMensaje(msg);
+  if (!msg.text && !imagen) return new Response("ok");
 
   const chatId = String(msg.chat?.id || "");
   const ale = String(process.env.TELEGRAM_CHAT_ID || "");
@@ -42,7 +46,7 @@ export async function POST(req) {
   }).catch((e) => console.warn("[Telegram]", e.message));
 
   // Instalar la oficina: solo Ale, desde el grupo.
-  if (!privado && /^\/(instalar|oficina)\b/.test(msg.text.trim())) {
+  if (!privado && msg.text && /^\/(instalar|oficina)\b/.test(msg.text.trim())) {
     if (String(msg.from?.id) !== ale) return new Response("ok");
     waitUntil((async () => {
       try {
@@ -70,6 +74,25 @@ export async function POST(req) {
     }
     bot = botDelTema(oficina, thread);
     if (!bot) return new Response("ok"); // tema General u otro: no es de ningún bot
+  }
+
+  // Imágenes: material gráfico para el Creativo (en su tema, o en el chat privado de Ale).
+  if (imagen) {
+    waitUntil((async () => {
+      if (!(await claimEvent(`tg_${update.update_id}`).catch(() => true))) return;
+      if (bot !== "creativo" && !privado) {
+        if (!msg.media_group_id || msg.caption) await say("Las imágenes para las piezas mandáselas al Creativo, en su tema 🙌");
+        return;
+      }
+      try {
+        const r = await guardarImagenTelegram(await getBotDb(), msg, { autor });
+        if (r) await say(r);
+      } catch (err) {
+        console.error("[Telegram imagen]", err.message);
+        await say(`No pude guardar la imagen: ${err.message}`);
+      }
+    })());
+    return new Response("ok");
   }
 
   waitUntil((async () => {
